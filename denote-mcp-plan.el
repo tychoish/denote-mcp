@@ -130,7 +130,7 @@ Returns the absolute file path."
 ;;; ─── Top-of-file execution status ───────────────────────────────────────────
 
 (defun denote-mcp-plan--set-execution-status-here (status)
-  "Set #+execution_status: to STATUS in the current buffer, stamping dates.
+  "Set #+execution_status: to STATUS in the current buffer, stamping timestamps.
 Stamps #+started: the first time STATUS is \"in-progress\" and #+finished:
 the first time it is \"complete\"; an already stamped directive is left
 alone, so repeated calls are idempotent.  Does not save."
@@ -143,10 +143,10 @@ alone, so repeated calls are idempotent.  Does not save."
     (cond
      ((string= status "in-progress")
       (when (re-search-forward "^#\\+started:\\s-*$" nil t)
-        (replace-match (concat "#+started: " (format-time-string "[%Y-%m-%d %a]")))))
+        (replace-match (concat "#+started: " (format-time-string "[%Y-%m-%d %a %H:%M]")))))
      ((string= status "complete")
       (when (re-search-forward "^#\\+finished:\\s-*$" nil t)
-        (replace-match (concat "#+finished: " (format-time-string "[%Y-%m-%d %a]"))))))))
+        (replace-match (concat "#+finished: " (format-time-string "[%Y-%m-%d %a %H:%M]"))))))))
 
 ;;;###autoload
 (defun denote-mcp-plan-set-execution-status (file status)
@@ -191,6 +191,7 @@ cells from the headings afterwards.  Return the number applied."
     (dolist (tr transitions)
       (goto-char (map-elt tbl (car tr)))
       (org-todo (cdr tr)))
+    (ignore-errors (org-update-statistics-cookies t))
     (denote-mcp-plan--sync-table transitions)
     (length transitions)))
 
@@ -236,7 +237,7 @@ Without UNDER, append an entry below `* Decisions' (created before
 `* Open Questions' when absent) with a :STATUS: property, default
 ACCEPTED.  With UNDER, a heading regexp, add it as a dated paragraph
 under that heading instead.  Does not save."
-  (let ((timestamp (format-time-string "[%Y-%m-%d %a]")))
+  (let ((timestamp (format-time-string "[%Y-%m-%d %a %H:%M]")))
     (if under
         (denote-mcp-plan--append-note-here
          under (format "*Decision %s: %s* %s" timestamp title text))

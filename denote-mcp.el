@@ -717,7 +717,10 @@ present, SEQUENCE an exact signature, PREFIX a signature prefix.  SORT is
          (keywords (seq-into (plist-get args :keywords) 'list))
          (seq (plist-get args :sequence))
          (content (plist-get args :content))
-         (file-type (intern (or (plist-get args :file_type) "org")))
+         (file-type (let ((ft-str (or (plist-get args :file_type) "org")))
+                      (if (string-prefix-p "markdown" ft-str)
+                          'markdown-yaml
+                        (intern ft-str))))
          (date-str (plist-get args :date))
          (date (when date-str (date-to-time (concat date-str " 00:00:00"))))
          (denote-dir (denote-mcp-get-directory)))

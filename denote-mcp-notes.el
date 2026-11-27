@@ -151,7 +151,7 @@ child, an unused signature is assigned as given)."
                                                               :new_state (:type "string" :description "Default ANSWERED"))
                                                  :required ["question_title" "answer_text"]))
                                :execution_status (:type "string" :description "proposed, in-progress, complete, blocked or abandoned. Marking complete needs user confirmation first; prefer denote_close_note.")
-                               :mark_executed (:type "boolean" :description "Tag x when all plan tasks are done (default true)"))
+                               :mark_executed (:type "boolean" :description "Tag x when all plan tasks are done (default false)"))
                   :required ["note"])
   (let* ((file (denote-mcp-notes--file (plist-get args :note)))
          (added (denote-mcp-notes--add-tasks file (denote-mcp--list (plist-get args :add_tasks)))))
@@ -172,7 +172,7 @@ child, an unused signature is assigned as given)."
                                                (plist-get a :new_state)))
                              (denote-mcp--list (plist-get args :answers)))
             :execution-status (plist-get args :execution_status)
-            :mark-executed (not (eq (plist-get args :mark_executed) :json-false)))))
+            :mark-executed (eq (plist-get args :mark_executed) t))))
       (list :status "ok"
             :file (plist-get result :file)
             :added_ids (vconcat added)

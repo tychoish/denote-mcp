@@ -31,14 +31,13 @@
 (require 'denote-mcp-common)
 (require 'denote-mcp-plan)
 
-;; Tracker skeleton: same top-of-file execution_status/started/finished
+;; Tracker skeleton: same top-of-file execution_status/created_at/started/finished
 ;; directives as a Plan (so #+execution_status: proposed|in-progress|
 ;; complete|blocked|abandoned and `denote-mcp--mark-executed''s :x: filetag convention
-;; both apply unchanged -- see skill://denote/operations/mark-executed.md),
-;; plus an empty `* Tasks' heading ready to receive categories.
+;; both apply unchanged -- see skill://denote/operations/mark-executed.md).
 (setq denote-templates (assq-delete-all 'tracker denote-templates))
 (add-to-list 'denote-templates
-             '(tracker . "#+execution_status: proposed\n#+started:\n#+finished:\n\n"))
+             '(tracker . denote-mcp-common--plan-template))
 
 (defvar denote-mcp-tracker-directory denote-mcp-common-directory
   "Directory for agent-created tracker notes. Shares denote-plan's directory
