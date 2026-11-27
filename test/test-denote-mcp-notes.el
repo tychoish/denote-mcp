@@ -66,8 +66,19 @@
                                :results (vector (list :id id :text "fixed in abc123")))
       (with-temp-buffer
         (insert-file-contents path)
+        (should (search-forward "#+created_at: [" nil t))
         (should (search-forward "Fix leak" nil t))
         (should (search-forward "fixed in abc123" nil t))))))
+
+(ert-deftest test-denote-notes/create-markdown-note ()
+  "file_type \"markdown\" creates a markdown-yaml note for both typed and untyped notes."
+  (test-denote-notes--with-dir
+    (let* ((untyped (test-denote-notes--call "denote_create_note" :title "Untyped MD"
+                                             :file_type "markdown" :content "hello\n"))
+           (typed (test-denote-notes--call "denote_create_note" :title "Typed MD"
+                                           :type "report" :file_type "markdown" :content "body\n")))
+      (should (string-suffix-p ".md" (plist-get untyped :path)))
+      (should (string-suffix-p ".md" (plist-get typed :path))))))
 
 (ert-deftest test-denote-notes/append-body-child-heading ()
   (test-denote-notes--with-dir
