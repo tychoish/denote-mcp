@@ -196,7 +196,26 @@ Body.
         (should-not (car res))
         (should (equal (plist-get (aref (plist-get (cadr res) :ready) 0) :id) "second")))
       (should (car (funcall call "denote_close_note" `(:note ,f))))
-      (should (car (funcall call "denote_close_note" `(:note ,f :confirmed :json-false)))))))
+      (should (car (funcall call "denote_close_note" `(:note ,f :confirmed :json-false))))
+      ;; Completing all tasks via denote_update_note without mark_executed does not tag :x:.
+      (let ((res (funcall call "denote_update_note"
+                          `(:note ,f :transitions [(:id "second" :status "DONE")
+                                                   (:id "third" :status "DONE")]))))
+        (should-not (car res))
+        (should (eq (plist-get (cadr res) :all_done) t))
+        (should (eq (plist-get (cadr res) :marked_executed) :json-false))))))
+
+(ert-deftest denote-mcp-plan-update-refreshes-statistics-cookies ()
+  "Transitioning child tasks updates parent [/] statistics cookies."
+  (test-aip--with-note f "tracker"
+    (with-temp-file f
+      (insert "#+title: Tracker\n#+filetags: :agent:tracker:\n"
+              "#+TODO: TODO INPROGRESS BLOCKED | DONE CANCELLED\n"
+              "* Tasks\n** Cat\n*** TODO [/] Parent\n:PROPERTIES:\n:ID: parent\n:END:\n"
+              "**** TODO Child A\n:PROPERTIES:\n:ID: child-a\n:END:\n"
+              "**** TODO Child B\n:PROPERTIES:\n:ID: child-b\n:END:\n"))
+    (denote-mcp-plan-update f :transitions '(("child-a" . "DONE")))
+    (should (string-match-p "^\\*\\*\\* TODO \\[1/2\\] Parent" (test-aip--text f)))))
 
 (provide 'test-denote-mcp-plan)
 ;;; test-denote-mcp-plan.el ends here
