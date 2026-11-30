@@ -30,6 +30,8 @@
 
 (declare-function orgx-mcp-capture-run "orgx-mcp" (target heading &optional body-str clock-in-p))
 (declare-function orgx-mcp-capture-target "orgx-mcp" (keys))
+(declare-function orgx-mcp-close-task "orgx-mcp" (file))
+(declare-function orgx-mcp--target-file "orgx-mcp" (target))
 
 (defconst denote-mcp-notes-types
   '((plan :tags ("agent" "plan") :template plan :capture t)
@@ -40,13 +42,13 @@
 (defun denote-mcp-notes--capture (id title)
   "Capture a TODO linking denote ID (titled TITLE) to agentic.org.
 Return t, or an error string when capture is unavailable or fails."
-  (if (not (and (require 'orgx-mcp nil t) (fboundp 'orgx-mcp-capture-run)))
-      "orgx-mcp is not available"
-    (condition-case err
+  (condition-case err
+      (if (not (and (require 'orgx-mcp nil t) (fboundp 'orgx-mcp-capture-run)))
+          "orgx-mcp is not available"
         (progn (orgx-mcp-capture-run (orgx-mcp-capture-target '("att" "at"))
                                      (format "TODO [[denote:%s][%s]]" id title))
-               t)
-      (error (error-message-string err)))))
+               t))
+    (error (error-message-string err))))
 
 ;;;###autoload
 (defun denote-mcp-notes-create (args)
@@ -58,6 +60,9 @@ child, an unused signature is assigned as given)."
          (spec (or (alist-get type denote-mcp-notes-types)
                    (user-error "Unknown note type %S (plan, report or tracker)" type)))
          (tags (plist-get spec :tags))
+         (capture (if (plist-member args :capture)
+                      (eq (plist-get args :capture) t)
+                    (plist-get spec :capture)))
          (title (plist-get args :title))
          (content (plist-get args :content))
          (ft-str (plist-get args :file_type))
@@ -65,26 +70,26 @@ child, an unused signature is assigned as given)."
          (denote-directory (denote-mcp-get-directory))
          (captured nil) file-path id)
     (denote-mcp-mutating
-      (save-window-excursion
-        (denote title tags ft nil nil (plist-get spec :template))
-        (when (eq ft 'org) (denote-mcp-common--normalize-frontmatter))
-        (goto-char (point-max))
-        (unless (bolp) (insert "\n"))
-        (when content (insert content))
-        (when (eq ft 'org) (denote-mcp-common--normalize-property-drawers))
-        (save-buffer)
-        (setq file-path (denote-mcp-common--place-in-sequence
-                         (buffer-file-name) (plist-get args :sequence_or_parent) tags))
-        (setq denote-mcp-common--last-created-file file-path
-              denote-mcp-tracker--last-created-file
-              (if (eq type 'tracker) file-path denote-mcp-tracker--last-created-file)
-              id (and (string-match "\\([0-9]\\{8\\}T[0-9]\\{6\\}\\)"
-                                    (file-name-nondirectory file-path))
-                      (match-string 1 (file-name-nondirectory file-path))))
-        (when (plist-get spec :capture)
-          (setq captured (denote-mcp-notes--capture (or id (file-name-base file-path)) title)))))
+     (save-window-excursion
+       (denote title tags ft nil nil (plist-get spec :template))
+       (when (eq ft 'org) (denote-mcp-common--normalize-frontmatter))
+       (goto-char (point-max))
+       (unless (bolp) (insert "\n"))
+       (when content (insert content))
+       (when (eq ft 'org) (denote-mcp-common--normalize-property-drawers))
+       (save-buffer)
+       (setq file-path (denote-mcp-common--place-in-sequence
+                        (buffer-file-name) (plist-get args :sequence_or_parent) tags))
+       (setq denote-mcp-common--last-created-file file-path
+             denote-mcp-tracker--last-created-file
+             (if (eq type 'tracker) file-path denote-mcp-tracker--last-created-file)
+             id (and (string-match "\\([0-9]\\{8\\}T[0-9]\\{6\\}\\)"
+                                   (file-name-nondirectory file-path))
+                     (match-string 1 (file-name-nondirectory file-path))))
+       (when capture
+         (setq captured (denote-mcp-notes--capture (or id (file-name-base file-path)) title)))))
     (append (list :status "ok" :path file-path :id (or id "") :title title :type (symbol-name type))
-            (when (plist-get spec :capture)
+            (when capture
               (list :todo_captured (if (eq captured t) t :json-false)
                     :todo_error (if (stringp captured) captured :null))))))
 
@@ -92,6 +97,22 @@ child, an unused signature is assigned as given)."
   "Resolve TARGET (path, denote ID or slug) to an existing note file."
   (or (denote-mcp--find-file target)
       (user-error "Note not found: %s" target)))
+
+(defmacro denote-mcp-notes--with-clean-org (file &rest body)
+  "Run BODY on Org FILE without overwriting unsaved or stale buffers."
+  (declare (indent 1))
+  `(let ((visiting (get-file-buffer ,file)))
+     (when (and visiting
+                (or (buffer-modified-p visiting)
+                    (not (verify-visited-file-modtime visiting))))
+       (user-error "Save or reconcile the modified note first: %s" ,file))
+     (denote-mcp-mutating
+      (with-current-buffer (find-file-noselect ,file)
+        (unless (derived-mode-p 'org-mode)
+          (user-error "Workflow tools support Org notes"))
+        (save-restriction
+          (widen)
+          ,@body)))))
 
 (defun denote-mcp-notes--add-tasks (file tasks)
   "Add tracker TASKS (plists) to FILE; return the generated :ID: strings."
@@ -183,10 +204,10 @@ child, an unused signature is assigned as given)."
             :marked_executed (if (plist-get result :marked) t :json-false)))))
 
 (mcpkit-register-tool 'denote_next_tasks 'denote
-  :description "Read a plan's Execution Plan: tasks that are ready now (not done, all dependencies done), the rounds (parallel groups) and status counts. Statuses come from the task headings."
+  :description "Read an Org plan's Execution Plan: TODO tasks whose dependencies are done, dependency groups and status counts. Not a tracker query; resume active tasks separately."
   :input-schema '(:type "object"
-                  :properties (:note (:type "string" :description "Plan file path, denote ID, or slug"))
-                  :required ["note"])
+			:properties (:note (:type "string" :description "Plan file path, denote ID, or slug"))
+			:required ["note"])
   (let* ((file (denote-mcp-notes--file (plist-get args :note)))
          (r (denote-mcp-plan-next-tasks file)))
     (list :status "ok" :file file
@@ -200,13 +221,110 @@ child, an unused signature is assigned as given)."
 (mcpkit-register-tool 'denote_close_note 'denote
   :description "Close a plan or tracker note: answer remaining questions, set execution_status complete, close its agentic.org TODO, tag it x (renames the file). Irreversible-ish and user-visible: only call after the user explicitly confirmed completion, and pass confirmed true."
   :input-schema '(:type "object"
-                  :properties (:note (:type "string" :description "Plan or tracker file path, denote ID, or slug")
-                               :confirmed (:type "boolean" :description "Must be true: the user confirmed this closeout"))
-                  :required ["note" "confirmed"])
+			:properties (:note (:type "string" :description "Plan or tracker file path, denote ID, or slug")
+					   :confirmed (:type "boolean" :description "Must be true: the user confirmed this closeout")
+					   :resolve_questions (:type "boolean" :description "Sweep remaining questions (legacy default true); false requires substantive answers first")
+					   :close_agenda (:type "boolean" :description "Close matching agenda task (default true)")
+					   :mark_executed (:type "boolean" :description "Tag x and rename (default true)"))
+			:required ["note" "confirmed"])
   (unless (eq (plist-get args :confirmed) t)
     (user-error "Closing a note needs explicit user confirmation; pass confirmed true only after asking"))
-  (let ((new (denote-mcp-plan-close-plan (denote-mcp-notes--file (plist-get args :note)))))
-    (list :status "ok" :file new)))
+  (let* ((file (denote-mcp-notes--file (plist-get args :note)))
+         (identity (denote-mcp--note-from-path file))
+         (effects nil)
+         (failed nil))
+    (denote-mcp-notes--with-clean-org file
+				      (when (and (plist-member args :resolve_questions)
+						 (not (eq (plist-get args :resolve_questions) t)))
+					(org-map-entries
+					 (lambda ()
+					   (when (member (org-get-todo-state) '("QUESTION" "IGNORED"))
+					     (user-error "Answer unresolved questions before closeout")))
+					 nil 'file))
+				      (dolist (effect '(resolve_questions execution_status close_agenda mark_executed))
+					(let ((enabled (or (eq effect 'execution_status)
+							   (not (plist-member args (intern (concat ":" (symbol-name effect)))))
+							   (eq (plist-get args (intern (concat ":" (symbol-name effect)))) t))))
+					  (cond
+					   ((not enabled) (push (list :effect (symbol-name effect) :status "skipped") effects))
+					   (failed (push (list :effect (symbol-name effect) :status "pending") effects))
+					   (t
+					    (condition-case error-data
+						(progn
+						  (pcase effect
+						    ('resolve_questions (denote-mcp-plan-sweep-open-questions file))
+						    ('execution_status (denote-mcp-plan-set-execution-status file "complete"))
+						    ('close_agenda
+						     (unless (fboundp 'orgx-mcp-close-task)
+						       (error "Agenda close capability unavailable"))
+						     (let ((agenda (orgx-mcp--target-file
+								    (orgx-mcp-capture-target '("att" "at")))))
+						       (denote-mcp-notes--with-clean-org agenda
+											 (orgx-mcp-close-task file))))
+						    ('mark_executed
+						     (setq file (or (plist-get (denote-mcp--mark-executed file) :path) file))))
+						  (push (list :effect (symbol-name effect) :status "applied") effects))
+					      (error
+               (setq failed t
+                     file (or (buffer-file-name) file))
+					       (push (list :effect (symbol-name effect) :status "failed"
+							   :error (error-message-string error-data)) effects))))))))
+    (list :status (if failed "partial" "ok") :file file :path file
+          :id (and identity (denote-mcp--note-id identity))
+          :effects (vconcat (nreverse effects)))))
+
+(mcpkit-register-tool 'denote_tracker_list 'denote
+  :description "List Org tracker tasks by stable ID, with optional exact status and category filters. This is not dependency readiness."
+  :input-schema '(:type "object"
+			:properties (:note (:type "string")
+					   :status (:type "string")
+					   :category (:type "string"))
+			:required ["note"])
+  (let ((file (denote-mcp-notes--file (plist-get args :note))))
+    (denote-mcp-silently
+     (with-current-buffer (find-file-noselect file)
+       (unless (derived-mode-p 'org-mode)
+         (user-error "Tracker tools support Org notes"))
+       (save-restriction
+         (widen)
+         (let (tasks-position)
+           (org-map-entries
+            (lambda ()
+              (when (and (= (org-current-level) 1)
+                         (equal (org-get-heading t t t t) "Tasks"))
+		(when tasks-position
+                  (user-error "Multiple Tasks sections in tracker"))
+		(setq tasks-position (point))))
+            nil 'file)
+           (when tasks-position
+             (goto-char tasks-position)
+             (org-narrow-to-subtree))
+           (list :status "ok" :path file
+                 :tasks (if tasks-position
+                            (vconcat (denote-mcp-tracker-list
+                                      file (plist-get args :status)
+                                      (plist-get args :category)))
+                          []))))))))
+
+(mcpkit-register-tool 'denote_tracker_edit 'denote
+  :description "Retitle and/or move an Org tracker task by stable ID, preserving its history. Returns canonical identity and path."
+  :input-schema '(:type "object"
+			:properties (:note (:type "string") :id (:type "string")
+					   :title (:type "string") :category (:type "string"))
+			:required ["note" "id"])
+  (let* ((file (denote-mcp-notes--file (plist-get args :note)))
+         (id (plist-get args :id)))
+    (unless (or (plist-get args :title) (plist-get args :category))
+      (user-error "Supply title or category"))
+    (denote-mcp-notes--with-clean-org file
+				      (atomic-change-group
+					(cl-letf (((symbol-function 'save-buffer) #'ignore))
+						 (when (plist-get args :title)
+						   (denote-mcp-tracker-retitle file id (plist-get args :title)))
+						 (when (plist-get args :category)
+						   (denote-mcp-tracker-move file id (plist-get args :category)))))
+				      (save-buffer))
+    (list :status "ok" :path file :id id)))
 
 (provide 'denote-mcp-notes)
 ;;; denote-mcp-notes.el ends here

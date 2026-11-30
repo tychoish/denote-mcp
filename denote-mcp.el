@@ -709,6 +709,7 @@ present, SEQUENCE an exact signature, PREFIX a signature prefix.  SORT is
                                :date (:type "string" :description "Optional date string YYYY-MM-DD")
                                :type (:type "string" :enum ["plan" "report" "tracker"]
                                             :description "Typed agent note: sets tags and template, and captures a standing TODO to agentic.org for plans and trackers")
+                               :capture (:type "boolean" :description "Typed notes only: override agenda capture; omitted preserves the type default")
                                :sequence_or_parent (:type "string" :description "Typed notes only: parent signature (next child) or an unused exact signature"))
                   :required ["title"])
   (if (plist-get args :type)

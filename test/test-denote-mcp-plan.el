@@ -194,7 +194,7 @@ Body.
         (should (eq (plist-get (cadr res) :all_done) :json-false)))
       (let ((res (funcall call "denote_next_tasks" `(:note ,f))))
         (should-not (car res))
-        (should (equal (plist-get (aref (plist-get (cadr res) :ready) 0) :id) "second")))
+        (should (equal (plist-get (cadr res) :ready) [])))
       (should (car (funcall call "denote_close_note" `(:note ,f))))
       (should (car (funcall call "denote_close_note" `(:note ,f :confirmed :json-false))))
       ;; Completing all tasks via denote_update_note without mark_executed does not tag :x:.

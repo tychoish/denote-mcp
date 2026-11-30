@@ -334,7 +334,7 @@ Return a plist (:file :applied :total :open :all-done :marked)."
   "Return the Execution Plan state of FILE as a plist.
 Statuses come from the task headings (the source of truth), while the
 table supplies order and Dependencies.  A task is ready when its status is
-not done and every dependency is done.  Result keys: :ready (list of
+TODO and every dependency is done.  Result keys: :ready (list of
 \(:id :title :status)), :rounds (list of (:round N :ids (..))) where a
 task's round is one more than its latest dependency's, and :counts (alist
 of status to number)."
@@ -390,7 +390,7 @@ of status to number)."
                     (setcdr cell (append (cdr cell) (list id)))
                   (setq rounds (append rounds (list (list r id)))))
                 (cl-incf (alist-get st counts 0 nil #'equal))
-                (when (and (not (funcall done id))
+                (when (and (equal st "TODO")
                            (cl-every done (map-elt deps id)))
                   (push (list :id id :title (or (map-elt title id) "") :status st)
                         ready))))

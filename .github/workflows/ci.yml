@@ -1,5 +1,8 @@
 name: CI
 
+env:
+  ELISP_CI_ELPAISH: "true"
+
 on:
   push:
     branches: [main]
