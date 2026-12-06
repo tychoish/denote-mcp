@@ -19,34 +19,6 @@ Instead of invoking shell-heavy =emacsclient --eval= subshells with brittle quot
 
 * Tool Catalog
 
-** Workflow effects and recovery
-
-Typed =denote_create_note= calls accept =capture= to override the type's
-agenda default. Omitting it preserves existing behavior. A capture error
-returns the created note's path and identifier with =todo_error=; retry
-the failed agenda effect rather than creating another note.
-
-=denote_close_note= still requires =confirmed: true= after explicit user
-confirmation. Optional =resolve_questions=, =close_agenda=, and
-=mark_executed= flags default to true for compatibility. Prefer
-=resolve_questions: false= after recording substantive answers: unresolved
-questions then prevent closeout without being silently answered.
-
-Closeout returns =effects= with applied, skipped, failed, or pending
-states, the canonical note identity/path, and =status: partial= on an
-effect failure. Effects run in order and are not a multi-file transaction.
-Inspect state before retrying; disable already completed effects when
-retrying a failed secondary effect. Repeated status writes preserve
-existing timestamps. Unsaved or stale visiting buffers require reconciliation.
-
-=denote_tracker_list= lists Org tracker tasks with exact status/category
-filters. =denote_tracker_edit= retitles and/or moves by stable task ID,
-preserving history. It rejects dirty buffers and saves once after edits.
-Neither tool implies dependency readiness. =denote_next_tasks= supports
-table-backed Org plans and selects TODO tasks whose dependencies are done;
-active and blocked tasks are excluded. Markdown creation alone does not
-provide workflow execution parity.
-
 ** Search & Discovery
 - ~denote_find~: Find notes by any combination of a file-name regex, required tags (~tags~), exact ~sequence~, ~sequence_prefix~ (subtree) and ~sort=recent~. Replaces most uses of the two tools below.
 - ~denote_find_by_slug~: Resolve note metadata and file path by title slug or identifier fragment.
