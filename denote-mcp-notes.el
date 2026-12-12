@@ -23,7 +23,7 @@
 (require 'subr-x)
 (require 'denote)
 (require 'mcpkit)
-(require 'denote-mcp)
+(require 'denote-workflow)
 (require 'denote-mcp-common)
 (require 'denote-mcp-plan)
 (require 'denote-mcp-tracker)
@@ -38,6 +38,18 @@
     (report :tags ("agent" "report") :template nil :capture nil)
     (tracker :tags ("agent" "tracker") :template tracker :capture t))
   "Typed notes: tags, denote template symbol, and whether to capture a TODO.")
+
+(mcpkit-register-tool 'denote_create_typed_note 'denote-workflow
+  :description "Create a typed plan, report, or tracker note."
+  :input-schema '(:type "object"
+                  :properties (:title (:type "string")
+                               :type (:type "string" :enum ["plan" "report" "tracker"])
+                               :content (:type "string")
+                               :file_type (:type "string" :enum ["org" "markdown" "text"])
+                               :capture (:type "boolean")
+                               :sequence_or_parent (:type "string"))
+                  :required ["title" "type"])
+  (denote-mcp-notes-create args))
 
 (defun denote-mcp-notes--capture (id title)
   "Capture a TODO linking denote ID (titled TITLE) to agentic.org.
@@ -128,7 +140,7 @@ child, an unused signature is assigned as given)."
        id))
    tasks))
 
-(mcpkit-register-tool 'denote_update_note 'denote
+(mcpkit-register-tool 'denote_update_note 'denote-workflow
   :description "Apply any combination of tracker task additions, task status changes, result journal entries, notes, decisions, question answers and an execution status to a plan OR tracker note in ONE call. Additions run first and return their generated :ID:s. Status changes re-derive a plan's Execution Plan table from the headings. Returns remaining open task counts; when every task of a plan is done and mark_executed is true the note is tagged x (renamed) automatically. Trackers are never auto-tagged."
   :input-schema '(:type "object"
                   :properties (:note (:type "string" :description "Plan or tracker file path, denote ID, or slug")
@@ -203,7 +215,7 @@ child, an unused signature is assigned as given)."
             :all_done (if (plist-get result :all-done) t :json-false)
             :marked_executed (if (plist-get result :marked) t :json-false)))))
 
-(mcpkit-register-tool 'denote_next_tasks 'denote
+(mcpkit-register-tool 'denote_next_tasks 'denote-workflow
   :description "Read an Org plan's Execution Plan: TODO tasks whose dependencies are done, dependency groups and status counts. Not a tracker query; resume active tasks separately."
   :input-schema '(:type "object"
 			:properties (:note (:type "string" :description "Plan file path, denote ID, or slug"))
@@ -218,7 +230,7 @@ child, an unused signature is assigned as given)."
           :counts (mapcar (lambda (c) (list :status (car c) :n (cdr c)))
                           (plist-get r :counts)))))
 
-(mcpkit-register-tool 'denote_close_note 'denote
+(mcpkit-register-tool 'denote_close_note 'denote-workflow
   :description "Close a plan or tracker note: answer remaining questions, set execution_status complete, close its agentic.org TODO, tag it x (renames the file). Irreversible-ish and user-visible: only call after the user explicitly confirmed completion, and pass confirmed true."
   :input-schema '(:type "object"
 			:properties (:note (:type "string" :description "Plan or tracker file path, denote ID, or slug")
@@ -273,7 +285,7 @@ child, an unused signature is assigned as given)."
           :id (and identity (denote-mcp--note-id identity))
           :effects (vconcat (nreverse effects)))))
 
-(mcpkit-register-tool 'denote_tracker_list 'denote
+(mcpkit-register-tool 'denote_tracker_list 'denote-workflow
   :description "List Org tracker tasks by stable ID, with optional exact status and category filters. This is not dependency readiness."
   :input-schema '(:type "object"
 			:properties (:note (:type "string")
@@ -306,7 +318,7 @@ child, an unused signature is assigned as given)."
                                       (plist-get args :category)))
                           []))))))))
 
-(mcpkit-register-tool 'denote_tracker_edit 'denote
+(mcpkit-register-tool 'denote_tracker_edit 'denote-workflow
   :description "Retitle and/or move an Org tracker task by stable ID, preserving its history. Returns canonical identity and path."
   :input-schema '(:type "object"
 			:properties (:note (:type "string") :id (:type "string")

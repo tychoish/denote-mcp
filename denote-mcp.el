@@ -14,7 +14,7 @@
 ;;
 ;; Exposes discovery, reading, note creation, frontmatter syncing, Folgezettel
 ;; sequence hierarchy management, linking, dynamic block insertion, backdating,
-;; and plan lifecycle tracking.
+;; and related note operations.
 ;;
 ;; Tools are registered at top-level on the `denote' service upon loading.
 ;; Services are started only when explicitly requested via `mcpkit-start-service'.
@@ -33,7 +33,6 @@
 
 (defvar mdwn-install-grammars)
 (defvar denote-convert-after-conversion-functions)
-(declare-function denote-mcp-notes-create "denote-mcp-notes" (args))
 (declare-function mdwn-to-org "mdwn" (markdown))
 (declare-function denote-convert-file-type "denote-convert" (file new-file-type))
 (declare-function denote-convert--front-matter-end "denote-convert" (file-type))
@@ -45,11 +44,6 @@
   "Denote MCP service integration for mcpkit."
   :group 'mcpkit
   :prefix "denote-mcp-")
-
-(defcustom denote-mcp-executed-keyword "x"
-  "Filetag applied to mark a plan note as executed/implemented."
-  :type 'string
-  :group 'denote-mcp)
 
 (defun denote-mcp-get-directory ()
   "Return the primary denote directory as an absolute directory path."
@@ -706,14 +700,8 @@ present, SEQUENCE an exact signature, PREFIX a signature prefix.  SORT is
                                :sequence (:type "string" :description "Optional Folgezettel sequence (e.g. '3a1')")
                                :content (:type "string" :description "Initial note content body")
                                :file_type (:type "string" :enum ["org" "markdown" "text"] :description "File type (default org)")
-                               :date (:type "string" :description "Optional date string YYYY-MM-DD")
-                               :type (:type "string" :enum ["plan" "report" "tracker"]
-                                            :description "Typed agent note: sets tags and template, and captures a standing TODO to agentic.org for plans and trackers")
-                               :capture (:type "boolean" :description "Typed notes only: override agenda capture; omitted preserves the type default")
-                               :sequence_or_parent (:type "string" :description "Typed notes only: parent signature (next child) or an unused exact signature"))
+                               :date (:type "string" :description "Optional date string YYYY-MM-DD"))
                   :required ["title"])
-  (if (plist-get args :type)
-      (denote-mcp-notes-create args)
   (let* ((title (plist-get args :title))
          (keywords (seq-into (plist-get args :keywords) 'list))
          (seq (plist-get args :sequence))
@@ -742,7 +730,7 @@ present, SEQUENCE an exact signature, PREFIX a signature prefix.  SORT is
                :id (plist-get meta :id)
                :sequence (plist-get meta :signature)
                :title (plist-get meta :title)
-               :keywords (plist-get meta :filetags))))))))
+               :keywords (plist-get meta :filetags)))))))
 
 ;; 7. denote_append_body
 (mcpkit-register-tool 'denote_append_body 'denote
@@ -942,42 +930,6 @@ With KEYWORD-ONLY, ARGS use `set' instead of `new_keywords' and no title."
                      :file_type "org"))
            (delete-directory temp-dir t)))))))
 
-;; 9. denote_mark_executed
-(defun denote-mcp--mark-executed (file)
-  "Mark FILE executed: add the executed keyword, drop `done', set status."
-  (let* ((kw denote-mcp-executed-keyword)
-         (raw (denote-retrieve-filename-keywords-as-list file)))
-    (if (and (member kw raw) (not (member "done" raw)))
-        (list :path file :status "already_marked")
-      (let* ((clean (seq-remove (lambda (k) (member k '("done" "x"))) raw))
-             (new-kws (cons kw clean)))
-        (denote-mcp-mutating
-         (denote-mcp--with-visited file
-           (goto-char (point-min))
-           (when (re-search-forward "^#\\+filetags:.*" nil t)
-             (replace-match (format "#+filetags:   :%s:" (mapconcat #'identity new-kws ":"))))
-           (goto-char (point-min))
-           (when (re-search-forward "^#\\+execution_status:[ \t]*.*$" nil t)
-             (replace-match "#+execution_status: complete"))
-           (when (derived-mode-p 'org-mode)
-             (ignore-errors (org-element-cache-reset)))
-           (save-buffer))
-         (let ((new-path (denote-rename-file file 'keep-current new-kws 'keep-current 'keep-current 'keep-current)))
-           (list :path new-path :status "marked" :keywords new-kws)))))))
-
-(mcpkit-register-tool 'denote_mark_executed 'denote
-  :description "Mark plan notes as executed: applies 'x' filetag, cleans 'done', and updates execution status. Pass files[] to mark several in one call."
-  :input-schema '(:type "object"
-                  :properties (:file_or_slug (:type "string" :description "File path or slug fragment")
-                               :files (:type "array" :items (:type "string") :description "Batch: several files or slugs"))
-                  :required [])
-  (let ((run (lambda (target)
-               (let ((file (denote-mcp--find-file target)))
-                 (unless file (error "Note not found for: %s" target))
-                 (denote-mcp--mark-executed file)))))
-    (if (plist-get args :files)
-        (list :results (vconcat (mapcar run (denote-mcp--list (plist-get args :files)))))
-      (funcall run (plist-get args :file_or_slug)))))
 
 ;; 10. denote_sync_frontmatter
 (mcpkit-register-tool 'denote_sync_frontmatter 'denote
@@ -1430,8 +1382,5 @@ Kept for backward compatibility."
   denote-mcp-service)
 
 (provide 'denote-mcp)
-
-;; Plan, report and tracker tools register on the same service.
-(require 'denote-mcp-notes)
 
 ;;; denote-mcp.el ends here
