@@ -1,8 +1,8 @@
-;;; denote-mcp-plan.el --- Mutate denote plan notes during execution -*- lexical-binding: t; -*-
+;;; denote-workflow-plan.el --- Mutate denote plan notes during execution -*- lexical-binding: t; -*-
 
 ;;; Commentary:
 ;; Helper for the denote-plan skill.  denote-plan ships
-;; denote-mcp-common.el for *creating* a plan note correctly in one call;
+;; denote-workflow-common.el for *creating* a plan note correctly in one call;
 ;; this file is the equivalent for the routine mutations denote-plan
 ;; makes to a plan note while executing it: flipping a task's TODO state
 ;; (and keeping the "* Execution Plan" table in sync), appending an
@@ -30,7 +30,7 @@
 (require 'cl-lib)
 (require 'map)
 
-(require 'denote-mcp-common)
+(require 'denote-workflow-common)
 
 ;;; ─── Execution Plan table sync ──────────────────────────────────────────────
 
@@ -188,9 +188,10 @@ cells from the headings afterwards.  Return the number applied."
     (dolist (tr transitions)
       (unless (map-elt tbl (car tr))
         (error "ID %S not found" (car tr))))
-    (dolist (tr transitions)
-      (goto-char (map-elt tbl (car tr)))
-      (org-todo (cdr tr)))
+    (let ((mark-active nil))
+      (dolist (tr transitions)
+        (goto-char (map-elt tbl (car tr)))
+        (org-todo (cdr tr))))
     (ignore-errors (org-update-statistics-cookies t))
     (denote-mcp-plan--sync-table transitions)
     (length transitions)))
@@ -488,5 +489,5 @@ See `denote-mcp-plan-resolve-note'."
    (and (boundp 'denote-mcp-common--last-created-file) denote-mcp-common--last-created-file)
    "agent+plan"))
 
-(provide 'denote-mcp-plan)
-;;; denote-mcp-plan.el ends here
+(provide 'denote-workflow-plan)
+;;; denote-workflow-plan.el ends here

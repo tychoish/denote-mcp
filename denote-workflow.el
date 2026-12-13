@@ -22,7 +22,6 @@
     (mcpkit-define-service 'denote-workflow
       :description "Denote plan and tracker workflows")))
 
-;; 9. denote_mark_executed
 (defun denote-mcp--mark-executed (file)
   "Mark FILE executed: add the executed keyword, drop `done', set status."
   (let* ((kw denote-mcp-executed-keyword)
@@ -58,12 +57,11 @@
                  (denote-mcp--mark-executed file)))))
     (if (plist-get args :files)
         (list :results (vconcat (mapcar run (denote-mcp--list (plist-get args :files)))))
-      (funcall run (plist-get args :file_or_slug)))))
-)
+      (funcall run (plist-get args :file_or_slug))))))
 
 (provide 'denote-workflow)
 
 (when denote-workflow-enabled
-  (require 'denote-mcp-notes))
+  (require 'denote-workflow-notes))
 
 ;;; denote-workflow.el ends here

@@ -1,4 +1,4 @@
-;;; test-denote-mcp-plan.el --- Tests for batched plan updates -*- lexical-binding: t; -*-
+;;; test-denote-workflow-plan.el --- Tests for batched plan updates -*- lexical-binding: t; -*-
 
 ;;; Commentary:
 ;; Covers `denote-mcp-plan-update', `denote-mcp-plan-next-tasks' and
@@ -10,7 +10,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'map)
-(require 'denote-mcp)
+(require 'denote-workflow)
 
 (defconst test-aip--plan
   "#+title: Sample
@@ -102,6 +102,19 @@ Body.
         ;; Third depends on second, which changed: its own status is untouched.
         (should (string-match-p "\\[\\[#third\\]\\[Third\\]\\] +| \\[\\[#second\\]\\[Second\\]\\] +| TODO" text))))))
 
+(ert-deftest denote-mcp-plan-update-ignores-active-region ()
+  "A selected region must not cause unrelated tasks to transition."
+  (test-aip--with-note file "plan"
+    (with-current-buffer (find-file-noselect file)
+      (transient-mark-mode 1)
+      (goto-char (point-min))
+      (push-mark (point-max) t t)
+      (activate-mark)
+      (denote-mcp-plan-update file :transitions '(("first" . "DONE")))
+      (should (string-match-p "^\\*\\* DONE First" (buffer-string)))
+      (should (string-match-p "^\\*\\* TODO Second" (buffer-string)))
+      (should (string-match-p "^\\*\\* TODO Third" (buffer-string))))))
+
 (ert-deftest denote-mcp-plan-update-unknown-id-changes-nothing ()
   "A bad id aborts before any heading is touched."
   (test-aip--with-note f "plan"
@@ -179,7 +192,7 @@ Body.
 (ert-deftest denote-mcp-notes-update-tool-and-close-guard ()
   "The denote_update_note tool batches work; denote_close_note needs confirmation."
   (test-aip--with-note f "plan"
-    (let* ((tools (mcpkit-service-tools (mcpkit-get-service 'denote)))
+    (let* ((tools (mcpkit-service-tools (mcpkit-get-service 'denote-workflow)))
            (call (lambda (name args)
                    (let (err val)
                      (funcall (mcpkit-tool-handler (map-elt tools name)) args
@@ -217,5 +230,5 @@ Body.
     (denote-mcp-plan-update f :transitions '(("child-a" . "DONE")))
     (should (string-match-p "^\\*\\*\\* TODO \\[1/2\\] Parent" (test-aip--text f)))))
 
-(provide 'test-denote-mcp-plan)
-;;; test-denote-mcp-plan.el ends here
+(provide 'test-denote-workflow-plan)
+;;; test-denote-workflow-plan.el ends here

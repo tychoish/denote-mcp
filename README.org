@@ -11,7 +11,7 @@ Instead of invoking shell-heavy =emacsclient --eval= subshells with brittle quot
 
 * Features
 
-- *23 Native MCP Tools*: Full lifecycle coverage spanning discovery, read, create, frontmatter synchronization, Folgezettel sequences, linking, dynamic block insertion, and backdating.
+- *22 Native MCP Tools*: Discovery, reading, creation, frontmatter synchronization, Folgezettel sequences, linking, dynamic block insertion, and backdating.
 - *Headless Safety*: All tools run inside ~denote-mcp-silently~, neutralizing interactive confirmation prompts (~y-or-n-p~, revert queries, coding system questions, and backlink guards).
 - *Folgezettel Hierarchy*: Deep integration with ~denote-sequence~ and ~denote-dash~ for subtree reparenting, gap verification, and collision-free grafting.
 - *Atomic Backdating*: ~denote_redate~ renames notes, updates frontmatter dates/identifiers, and safely rewrites all links across the knowledge base in a single call.
@@ -48,9 +48,8 @@ Instead of invoking shell-heavy =emacsclient --eval= subshells with brittle quot
 - ~denote_insert_dblock~: Insert and update Org dynamic blocks (~denote-backlinks~, ~denote-links~, ~denote-sequence~).
 - ~denote_redate~: Backdate note identifier and rewrite links in one call.  ~scope=repo~ also rewrites every git-tracked file in the enclosing repository.
 
-** Maintenance & Lifecycle
+** Maintenance
 - ~denote_sync_frontmatter~: Synchronize frontmatter headers to match disk filenames.  Org notes use ~#+key:~; Markdown notes use fenced YAML (or bare ~#+key:~ lines when there is no fence).  Notes that already match are not opened.
-- ~denote_mark_executed~: Mark plan notes as executed (~:x:~ tag, remove ~done~, update status); ~files[]~ marks several at once.
 
 ** Performance
 The note index (identifier, sequence, slug, keywords) is derived from file names and cached, revalidated by the modification times of the denote directory and its subdirectories, so repeated searches and sequence calculations do not rescan the tree.  Titles are read from the first kilobyte of a file only when a result needs one.  Set ~denote-mcp-sequence-scheme~ to bind a sequence scheme for the sequence tools; ~nil~ keeps the ambient ~denote-sequence-scheme~.
@@ -68,6 +67,11 @@ Using ~use-package~ with ~package-vc~ (Emacs 29+):
   :after (mcpkit denote)
   :commands (denote-mcp-register))
 #+end_src
+
+The separate ~denote-workflow~ feature provides typed note creation and
+plan and tracker lifecycle tools.  Load it explicitly and start its
+service when those tools are wanted.  Set ~denote-workflow-enabled~ to
+~nil~ before loading the feature to suppress registration.
 
 * Emacs Configuration & Autostart
 

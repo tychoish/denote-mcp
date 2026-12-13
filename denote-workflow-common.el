@@ -1,4 +1,4 @@
-;;; denote-mcp-common.el --- Plan note helpers: frontmatter, drawers, questions -*- lexical-binding: t; -*-
+;;; denote-workflow-common.el --- Plan note helpers: frontmatter, drawers, questions -*- lexical-binding: t; -*-
 
 ;;; Commentary:
 ;; Helpers shared by the typed-note tools in `denote-mcp-notes': the plan
@@ -200,5 +200,5 @@ NEW-STATE defaults to \"ANSWERED\"."
   (denote-mcp-common-answer-questions
    file-or-slug (list (list question-title answer-text new-state))))
 
-(provide 'denote-mcp-common)
-;;; denote-mcp-common.el ends here
+(provide 'denote-workflow-common)
+;;; denote-workflow-common.el ends here

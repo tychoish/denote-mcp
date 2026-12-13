@@ -1,15 +1,19 @@
-;;; test-denote-mcp-notes.el --- Tests for typed notes -*- lexical-binding: t; no-byte-compile: t; -*-
+;;; test-denote-workflow-notes.el --- Tests for typed notes -*- lexical-binding: t; no-byte-compile: t; -*-
 
 ;;; Code:
 
 (require 'ert)
 (require 'cl-lib)
 (require 'mcpkit)
-(require 'denote-mcp)
+(require 'denote-workflow)
 
 (defun test-denote-notes--call (name &rest args)
   "Call the denote tool NAME with ARGS and return its result."
-  (funcall (mcpkit-tool-handler (gethash name (mcpkit-service-tools denote-mcp-service)))
+  (funcall (mcpkit-tool-handler
+            (gethash name (mcpkit-service-tools
+                           (if (member name '("denote_create_note" "denote_append_body"))
+                               denote-mcp-service
+                             (mcpkit-get-service 'denote-workflow)))))
            args (lambda (err r) (when err (error "%s" err)) r)))
 
 (defmacro test-denote-notes--with-dir (&rest body)
@@ -29,12 +33,15 @@
        (delete-directory dir t))))
 
 (ert-deftest test-denote-notes/tools-registered ()
-  (dolist (tool '("denote_update_note" "denote_next_tasks" "denote_close_note"))
-    (should (gethash tool (mcpkit-service-tools denote-mcp-service)))))
+  (dolist (tool '("denote_create_typed_note" "denote_update_note" "denote_next_tasks"
+                  "denote_close_note" "denote_tracker_list" "denote_tracker_edit"
+                  "denote_mark_executed"))
+    (should (gethash tool (mcpkit-service-tools (mcpkit-get-service 'denote-workflow))))
+    (should-not (gethash tool (mcpkit-service-tools denote-mcp-service)))))
 
 (ert-deftest test-denote-notes/create-plan-tags-and-capture ()
   (test-denote-notes--with-dir
-    (let* ((res (test-denote-notes--call "denote_create_note" :title "My plan" :type "plan"
+    (let* ((res (test-denote-notes--call "denote_create_typed_note" :title "My plan" :type "plan"
                                          :content "* Tasks\n"))
            (path (plist-get res :path)))
       (should (string-match-p "__agent_plan" path))
@@ -46,7 +53,7 @@
 
 (ert-deftest test-denote-notes/create-report-no-capture ()
   (test-denote-notes--with-dir
-    (let ((res (test-denote-notes--call "denote_create_note" :title "A report" :type "report"
+    (let ((res (test-denote-notes--call "denote_create_typed_note" :title "A report" :type "report"
                                         :content "body\n")))
       (should (string-match-p "__agent_report" (plist-get res :path)))
       (should-not (plist-member res :todo_captured))
@@ -54,7 +61,7 @@
 
 (ert-deftest test-denote-notes/tracker-add-tasks-and-results ()
   (test-denote-notes--with-dir
-    (let* ((path (plist-get (test-denote-notes--call "denote_create_note" :title "Sweep"
+    (let* ((path (plist-get (test-denote-notes--call "denote_create_typed_note" :title "Sweep"
                                                      :type "tracker" :content "* Tasks\n")
                             :path))
            (res (test-denote-notes--call
@@ -75,14 +82,14 @@
   (test-denote-notes--with-dir
     (let* ((untyped (test-denote-notes--call "denote_create_note" :title "Untyped MD"
                                              :file_type "markdown" :content "hello\n"))
-           (typed (test-denote-notes--call "denote_create_note" :title "Typed MD"
+           (typed (test-denote-notes--call "denote_create_typed_note" :title "Typed MD"
                                            :type "report" :file_type "markdown" :content "body\n")))
       (should (string-suffix-p ".md" (plist-get untyped :path)))
       (should (string-suffix-p ".md" (plist-get typed :path))))))
 
 (ert-deftest test-denote-notes/append-body-child-heading ()
   (test-denote-notes--with-dir
-    (let ((path (plist-get (test-denote-notes--call "denote_create_note" :title "P" :type "report"
+    (let ((path (plist-get (test-denote-notes--call "denote_create_typed_note" :title "P" :type "report"
                                                     :content "* Tasks\n:PROPERTIES:\n:CUSTOM_ID: tasks\n:END:\n* Feedback\n")
                            :path)))
       (test-denote-notes--call "denote_append_body" :file_or_slug path :custom_id "tasks"
@@ -92,5 +99,5 @@
         (should (search-forward "** TODO New task" nil t))
         (should (search-forward "Details" nil t))))))
 
-(provide 'test-denote-mcp-notes)
-;;; test-denote-mcp-notes.el ends here
+(provide 'test-denote-workflow-notes)
+;;; test-denote-workflow-notes.el ends here

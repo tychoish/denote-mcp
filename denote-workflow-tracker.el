@@ -1,4 +1,4 @@
-;;; denote-mcp-tracker.el --- Create and mutate denote tracker notes -*- lexical-binding: t; -*-
+;;; denote-workflow-tracker.el --- Create and mutate denote tracker notes -*- lexical-binding: t; -*-
 
 ;;; Commentary:
 ;; Helper for the with-tracker skill. A tracker is a denote note, tagged
@@ -28,8 +28,8 @@
 (require 'org)
 (require 'cl-lib)
 (require 'subr-x)
-(require 'denote-mcp-common)
-(require 'denote-mcp-plan)
+(require 'denote-workflow-common)
+(require 'denote-workflow-plan)
 
 ;; Tracker skeleton: same top-of-file execution_status/created_at/started/finished
 ;; directives as a Plan (so #+execution_status: proposed|in-progress|
@@ -359,5 +359,5 @@ notes and the last tracker this session created."
    identifier '("agent" "tracker") denote-mcp-tracker--last-created-file
    "agent+tracker"))
 
-(provide 'denote-mcp-tracker)
-;;; denote-mcp-tracker.el ends here
+(provide 'denote-workflow-tracker)
+;;; denote-workflow-tracker.el ends here

@@ -4,9 +4,14 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'map)
 
 (require 'mcpkit)
 (require 'denote-mcp)
+(require 'denote-workflow)
+
+(defconst test-denote-mcp--workflow-service
+  (mcpkit-get-service 'denote-workflow))
 
 (defmacro test-mcpkit--with-temp-denote (&rest body)
   "Execute BODY in a sandbox `denote-directory'."
@@ -53,7 +58,7 @@
         (should (gethash "denote_append_body" tools))
         (should (gethash "denote_rename" tools))
         (should (gethash "denote_convert_to_org" tools))
-        (should (gethash "denote_mark_executed" tools))
+        (should-not (gethash "denote_mark_executed" tools))
         (should (gethash "denote_sync_frontmatter" tools))
         (should (gethash "denote_seq_get_next" tools))
         (should (gethash "denote_seq_set" tools))
@@ -115,7 +120,8 @@
           (should (string-search "Test Note Alpha" (plist-get link-res :link))))
 
         ;; Mark executed
-        (let* ((mark-tool (gethash "denote_mark_executed" (mcpkit-service-tools svc)))
+        (let* ((mark-tool (gethash "denote_mark_executed"
+                                   (mcpkit-service-tools test-denote-mcp--workflow-service)))
                (mark-res (funcall (mcpkit-tool-handler mark-tool)
                                   (list :file_or_slug "test-note-alpha")
                                   (lambda (_status r) r))))
@@ -593,7 +599,10 @@
   (test-mcpkit--with-temp-denote
     (let* ((a (test-denote-mcp--note "Plan A" :keywords ["plan"]))
            (b (test-denote-mcp--note "Plan B" :keywords ["plan" "done"]))
-           (res (test-denote-mcp--call "denote_mark_executed" :files (vector a b))))
+           (tool (map-elt (mcpkit-service-tools test-denote-mcp--workflow-service)
+                          "denote_mark_executed"))
+           (res (funcall (mcpkit-tool-handler tool) (list :files (vector a b))
+                         (lambda (_status result) result))))
       (should (equal '("marked" "marked")
                      (mapcar (lambda (r) (plist-get r :status)) (plist-get res :results)))))))
 

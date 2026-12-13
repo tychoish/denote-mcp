@@ -1,20 +1,62 @@
-;;; test-denote-mcp-workflow.el --- Workflow boundaries -*- lexical-binding: t; -*-
+;;; test-denote-workflow.el --- Workflow boundaries -*- lexical-binding: t; -*-
 
 (add-to-list 'load-path (file-name-directory (or load-file-name buffer-file-name)))
-(require 'test-denote-mcp-notes)
-(require 'test-denote-mcp-plan)
+(require 'test-denote-workflow-notes)
+(require 'test-denote-workflow-plan)
+
+(defvar features)
+
+(ert-deftest test-denote-workflow/generic-load-is-independent ()
+  "Loading the generic service does not load workflow features."
+  (let ((mcpkit-registry (assq-delete-all 'denote-workflow
+                                           (copy-sequence mcpkit-registry)))
+        (features (seq-remove
+                   (lambda (feature)
+                     (memq feature '(denote-workflow denote-workflow-notes
+                                     denote-workflow-plan denote-workflow-tracker
+                                     denote-workflow-common)))
+                   features)))
+    (load (locate-library "denote-mcp") nil t)
+    (should-not (mcpkit-get-service 'denote-workflow))
+    (should-not (featurep 'denote-workflow))
+    (should-not (featurep 'denote-workflow-notes))
+    (should (gethash "denote_create_note"
+                     (mcpkit-service-tools (mcpkit-get-service 'denote))))))
+
+(ert-deftest test-denote-workflow/disabled-does-not-register ()
+  "Disabling workflow keeps generic tools available without loading notes."
+  (let ((mcpkit-registry (assq-delete-all 'denote-workflow
+                                           (copy-sequence mcpkit-registry)))
+        (features (delq 'denote-workflow-notes (copy-sequence features)))
+        (denote-workflow-enabled nil))
+    (load (locate-library "denote-workflow") nil t)
+    (should-not (mcpkit-get-service 'denote-workflow))
+    (should-not (featurep 'denote-workflow-notes))
+    (should (gethash "denote_find" (mcpkit-service-tools denote-mcp-service)))))
+
+(ert-deftest test-denote-workflow/enabled-registers-tools ()
+  "Loading enabled workflow registers tools on its own service."
+  (let ((mcpkit-registry (assq-delete-all 'denote-workflow
+                                           (copy-sequence mcpkit-registry)))
+        (features (delq 'denote-workflow-notes (copy-sequence features)))
+        (denote-workflow-enabled t))
+    (load (locate-library "denote-workflow") nil t)
+    (let ((service (mcpkit-get-service 'denote-workflow)))
+      (should service)
+      (should (gethash "denote_update_note" (mcpkit-service-tools service)))
+      (should (gethash "denote_create_typed_note" (mcpkit-service-tools service))))))
 
 (ert-deftest test-denote-workflow/capture-opt-out-and-failure ()
   (test-denote-notes--with-dir
    (let ((result (test-denote-notes--call
-                  "denote_create_note" :title "No agenda" :type "plan"
+                  "denote_create_typed_note" :title "No agenda" :type "plan"
                   :capture :json-false)))
      (should (file-exists-p (plist-get result :path)))
      (should-not captured))
    (cl-letf (((symbol-function 'denote-mcp-notes--capture)
               (lambda (&rest _arguments) "capture unavailable")))
      (let ((result (test-denote-notes--call
-                    "denote_create_note" :title "Capture failure"
+                    "denote_create_typed_note" :title "Capture failure"
                     :type "tracker")))
        (should (file-exists-p (plist-get result :path)))
        (should (stringp (plist-get result :id)))
@@ -24,7 +66,7 @@
 (ert-deftest test-denote-workflow/tracker-tools-preserve-identity-history ()
   (test-denote-notes--with-dir
    (let* ((file (plist-get (test-denote-notes--call
-                            "denote_create_note" :title "Tracker"
+                            "denote_create_typed_note" :title "Tracker"
                             :type "tracker" :capture :json-false
                             :content "* Tasks\n") :path))
           (added (test-denote-notes--call
@@ -127,7 +169,7 @@
                     (apply real-require feature arguments))))
                ((symbol-function 'denote-mcp-notes--capture) real-capture))
        (let ((result (test-denote-notes--call
-                      "denote_create_note" :title "Saved despite load error"
+                      "denote_create_typed_note" :title "Saved despite load error"
                       :type "plan")))
          (should (file-exists-p (plist-get result :path)))
          (should (stringp (plist-get result :id)))
@@ -221,4 +263,4 @@
           (with-current-buffer buffer (set-buffer-modified-p nil))
           (kill-buffer buffer))))))
 
-(provide 'test-denote-mcp-workflow)
+(provide 'test-denote-workflow)

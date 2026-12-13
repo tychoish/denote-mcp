@@ -1,4 +1,4 @@
-;;; denote-mcp-notes.el --- Plan, report and tracker notes for denote-mcp -*- lexical-binding: t; -*-
+;;; denote-workflow-notes.el --- Plan, report and tracker notes for denote-mcp -*- lexical-binding: t; -*-
 
 ;; Author: Sam Kleinman <sam@tychoish.com>
 ;; Maintainer: Sam Kleinman <sam@tychoish.com>
@@ -6,14 +6,14 @@
 
 ;;; Commentary:
 ;;
-;; Typed agent notes -- plans, reports and trackers -- on the `denote'
-;; service.  `denote-mcp-notes-create' backs the `type' argument of
-;; `denote_create_note'; this file registers the lifecycle tools that work
+;; Typed agent notes -- plans, reports and trackers -- on the
+;; `denote-workflow' service.  This file registers typed creation and
+;; the lifecycle tools that work
 ;; on plans and trackers alike: `denote_update_note', `denote_next_tasks'
 ;; and `denote_close_note'.
 ;;
-;; The mutation helpers live in denote-mcp-common.el (frontmatter, drawers,
-;; questions), denote-mcp-plan.el (plans) and denote-mcp-tracker.el
+;; The mutation helpers live in denote-workflow-common.el (frontmatter, drawers,
+;; questions), denote-workflow-plan.el (plans) and denote-workflow-tracker.el
 ;; (trackers).  A plan or tracker also gets a standing TODO in agentic.org
 ;; when `orgx-mcp' is available.
 
@@ -24,9 +24,9 @@
 (require 'denote)
 (require 'mcpkit)
 (require 'denote-workflow)
-(require 'denote-mcp-common)
-(require 'denote-mcp-plan)
-(require 'denote-mcp-tracker)
+(require 'denote-workflow-common)
+(require 'denote-workflow-plan)
+(require 'denote-workflow-tracker)
 
 (declare-function orgx-mcp-capture-run "orgx-mcp" (target heading &optional body-str clock-in-p))
 (declare-function orgx-mcp-capture-target "orgx-mcp" (keys))
@@ -42,12 +42,16 @@
 (mcpkit-register-tool 'denote_create_typed_note 'denote-workflow
   :description "Create a typed plan, report, or tracker note."
   :input-schema '(:type "object"
-                  :properties (:title (:type "string")
-                               :type (:type "string" :enum ["plan" "report" "tracker"])
-                               :content (:type "string")
-                               :file_type (:type "string" :enum ["org" "markdown" "text"])
-                               :capture (:type "boolean")
-                               :sequence_or_parent (:type "string"))
+                  :properties (:title (:type "string" :description "Title of the note")
+                               :keywords (:type "array" :items (:type "string") :description "List of tag strings")
+                               :sequence (:type "string" :description "Optional Folgezettel sequence (e.g. '3a1')")
+                               :content (:type "string" :description "Initial note content body")
+                               :file_type (:type "string" :enum ["org" "markdown" "text"] :description "File type (default org)")
+                               :date (:type "string" :description "Optional date string YYYY-MM-DD")
+                               :type (:type "string" :enum ["plan" "report" "tracker"]
+                                            :description "Typed agent note: sets tags and template, and captures a standing TODO to agentic.org for plans and trackers")
+                               :capture (:type "boolean" :description "Typed notes only: override agenda capture; omitted preserves the type default")
+                               :sequence_or_parent (:type "string" :description "Typed notes only: parent signature (next child) or an unused exact signature"))
                   :required ["title" "type"])
   (denote-mcp-notes-create args))
 
@@ -338,5 +342,5 @@ child, an unused signature is assigned as given)."
 				      (save-buffer))
     (list :status "ok" :path file :id id)))
 
-(provide 'denote-mcp-notes)
-;;; denote-mcp-notes.el ends here
+(provide 'denote-workflow-notes)
+;;; denote-workflow-notes.el ends here
