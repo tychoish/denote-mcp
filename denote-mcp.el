@@ -1381,6 +1381,14 @@ Kept for backward compatibility."
     (mcpkit-register-service denote-mcp-service))
   denote-mcp-service)
 
+;;;###autoload
+(defun denote-mcp-provider ()
+  "Register and return the generic Denote MCP service name."
+  (denote-mcp-register)
+  '(denote))
+
+;;;###autoload (add-hook 'mcpkit-provider-functions #'denote-mcp-provider)
+
 (provide 'denote-mcp)
 
 ;;; denote-mcp.el ends here

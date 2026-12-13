@@ -6,6 +6,21 @@
 
 (defvar features)
 
+(ert-deftest test-denote-workflow/provider-respects-enable-flag ()
+  "Only contribute workflow when its package-level flag is enabled."
+  (let ((denote-workflow-enabled nil))
+    (should-not (denote-workflow-provider)))
+  (let ((denote-workflow-enabled t))
+    (should (equal (denote-workflow-provider) '(denote-workflow))))
+  (should (equal (denote-mcp-provider) '(denote))))
+
+(ert-deftest test-denote-workflow/provider-startup-predicate ()
+  "Registered workflow services respect the current enable flag."
+  (skip-unless (fboundp 'mcpkit-service-enabled-predicate))
+  (let ((denote-workflow-enabled nil))
+    (should-not (funcall (mcpkit-service-enabled-predicate
+                          (mcpkit-get-service 'denote-workflow))))))
+
 (ert-deftest test-denote-workflow/generic-load-is-independent ()
   "Loading the generic service does not load workflow features."
   (let ((mcpkit-registry (assq-delete-all 'denote-workflow

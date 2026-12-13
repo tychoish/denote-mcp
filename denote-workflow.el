@@ -7,6 +7,8 @@
 
 (require 'denote-mcp)
 
+(declare-function mcpkit-set-service-enabled-predicate "mcpkit" (service predicate))
+
 (defcustom denote-workflow-enabled t
   "Whether loading denote-workflow registers its MCP service."
   :type 'boolean
@@ -20,7 +22,10 @@
 (when denote-workflow-enabled
   (unless (mcpkit-get-service 'denote-workflow)
     (mcpkit-define-service 'denote-workflow
-      :description "Denote plan and tracker workflows")))
+      :description "Denote plan and tracker workflows"))
+  (when (fboundp 'mcpkit-set-service-enabled-predicate)
+    (mcpkit-set-service-enabled-predicate
+     (mcpkit-get-service 'denote-workflow) (lambda () denote-workflow-enabled))))
 
 (defun denote-mcp--mark-executed (file)
   "Mark FILE executed: add the executed keyword, drop `done', set status."
@@ -63,5 +68,13 @@
 
 (when denote-workflow-enabled
   (require 'denote-workflow-notes))
+
+;;;###autoload
+(defun denote-workflow-provider ()
+  "Return the workflow MCP service name when enabled and registered."
+  (when (and denote-workflow-enabled (mcpkit-get-service 'denote-workflow))
+    '(denote-workflow)))
+
+;;;###autoload (add-hook 'mcpkit-provider-functions #'denote-workflow-provider)
 
 ;;; denote-workflow.el ends here
