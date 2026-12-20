@@ -111,14 +111,27 @@
 
 (ert-deftest test-denote-workflow/capture-uses-plan-index ()
   "Standing plan links prefer the active-plan role over quick tasks."
-  (require 'orgx-mcp)
-  (let ((org-capture-templates
+  (let ((real-require (symbol-function 'require))
+        (org-capture-templates
          '(("artt" "Plans" entry (file "/tmp/active-plans.org") "")
            ("att" "Quick" entry (file "/tmp/quick.org") "")))
+        requested-keys
         captured)
-    (cl-letf (((symbol-function 'orgx-mcp-capture-run)
+    (cl-letf (((symbol-function 'require)
+               (lambda (feature &rest arguments)
+                 (if (eq feature 'orgx-mcp)
+                     t
+                   (apply real-require feature arguments))))
+              ((symbol-function 'orgx-capture-register-templates) #'ignore)
+              ((symbol-function 'orgx-mcp-capture-target)
+               (lambda (keys)
+                 (setq requested-keys keys)
+                 (nth 3 (seq-some (lambda (k) (assoc k org-capture-templates))
+                                  keys))))
+              ((symbol-function 'orgx-mcp-capture-run)
                (lambda (target &rest _args) (setq captured target))))
       (should (eq t (denote-mcp-notes--capture "20261219T120000" "Plan")))
+      (should (equal requested-keys '("artt" "art" "att" "at")))
       (should (equal captured '(file "/tmp/active-plans.org"))))))
 
 (ert-deftest test-denote-workflow/close-preserves-unanswered-questions ()
