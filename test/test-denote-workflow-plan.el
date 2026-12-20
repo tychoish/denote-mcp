@@ -10,6 +10,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'map)
+(require 'seq)
 (require 'denote-workflow)
 
 (defconst test-aip--plan
@@ -229,6 +230,123 @@ Body.
               "**** TODO Child B\n:PROPERTIES:\n:ID: child-b\n:END:\n"))
     (denote-mcp-plan-update f :transitions '(("child-a" . "DONE")))
     (should (string-match-p "^\\*\\*\\* TODO \\[1/2\\] Parent" (test-aip--text f)))))
+
+(ert-deftest denote-mcp-plan-unresolved-questions-parses-properties ()
+  "Unresolved QUESTION headings are collected with optional/default metadata."
+  (test-aip--with-note f "plan"
+    (with-temp-file f
+      (insert "#+title: Questions\n"
+              "#+filetags: :agent:plan:\n"
+              "#+TODO: TODO INPROGRESS BLOCKED | DONE CANCELED\n"
+              "#+TODO: QUESTION | ANSWERED\n"
+              "#+execution_status: in-review\n\n"
+              "* Open Questions\n"
+              "** ANSWERED Already decided :question:\n"
+              ":PROPERTIES:\n:CUSTOM_ID: q-done\n:END:\n"
+              "** QUESTION Required core choice :question:\n"
+              ":PROPERTIES:\n:CUSTOM_ID: q-req\n:OPTIONAL: nil\n:END:\n"
+              "** QUESTION Storage backend :question:\n"
+              ":PROPERTIES:\n:ID: q-def\n:DEFAULT:  sqlite  \n:END:\n"
+              "** QUESTION Telemetry format :question:optional:\n"
+              ":PROPERTIES:\n:CUSTOM_ID: q-opt-tag\n:END:\n"
+              "** QUESTION Extra validation :question:\n"
+              ":PROPERTIES:\n:CUSTOM_ID: q-opt-prop\n:OPTIONAL: t\n:DEFAULT: strict\n:END:\n"))
+    (let ((qs (denote-mcp-plan-unresolved-questions f)))
+      (should (= (length qs) 4))
+      (let ((q1 (nth 0 qs))
+            (q2 (nth 1 qs))
+            (q3 (nth 2 qs))
+            (q4 (nth 3 qs)))
+        (should (equal (plist-get q1 :title) "Required core choice"))
+        (should (equal (plist-get q1 :id) "q-req"))
+        (should-not (plist-get q1 :optional))
+        (should-not (plist-get q1 :default))
+        (should (plist-get q1 :tagged-question))
+        (should (integerp (plist-get q1 :line)))
+        (should (equal (plist-get q2 :id) "q-def"))
+        (should-not (plist-get q2 :optional))
+        (should (equal (plist-get q2 :default) "sqlite"))
+        (should (equal (plist-get q3 :id) "q-opt-tag"))
+        (should (plist-get q3 :optional))
+        (should-not (plist-get q3 :default))
+        (should (equal (plist-get q4 :id) "q-opt-prop"))
+        (should (plist-get q4 :optional))
+        (should (equal (plist-get q4 :default) "strict"))))))
+
+(ert-deftest denote-mcp-plan-question-summary-counts ()
+  "Summary distinguishes required questions from optional and defaulted ones."
+  (test-aip--with-note f "plan"
+    (with-temp-file f
+      (insert "#+title: Summary\n"
+              "#+filetags: :agent:plan:\n"
+              "#+TODO: QUESTION | ANSWERED\n\n"
+              "* Open Questions\n"
+              "** QUESTION Required one :question:\n"
+              "** QUESTION Defaulted only :question:\n"
+              ":PROPERTIES:\n:DEFAULT: yes\n:END:\n"
+              "** QUESTION Optional tag only :question:optional:\n"
+              "** QUESTION Optional with default :question:\n"
+              ":PROPERTIES:\n:OPTIONAL: t\n:DEFAULT: auto\n:END:\n"
+              "** ANSWERED Closed question :question:\n"))
+    (let ((summary (denote-mcp-plan-question-summary f)))
+      (should (= (plist-get summary :total) 4))
+      (should (= (plist-get summary :required) 1))
+      (should (= (plist-get summary :optional) 2))
+      (should (= (plist-get summary :with-default) 2))
+      (should (= (length (plist-get summary :questions)) 4)))))
+
+(ert-deftest denote-mcp-plan-accept-default-questions-resolves-and-logs ()
+  "Defaulted questions become ANSWERED with LOGBOOK notes; required stay open."
+  (test-aip--with-note f "plan"
+    (with-temp-file f
+      (insert "#+title: Accept\n"
+              "#+filetags: :agent:plan:\n"
+              "#+TODO: QUESTION | ANSWERED\n\n"
+              "* Open Questions\n"
+              "** QUESTION Required one :question:\n"
+              "** QUESTION Defaulted one :question:\n"
+              ":PROPERTIES:\n:DEFAULT: sqlite\n:END:\n"
+              "** QUESTION Optional without default :question:optional:\n"))
+    (let ((res (denote-mcp-plan-accept-default-questions f)))
+      (should (= (plist-get res :accepted) 1))
+      (should (= (plist-get res :remaining) 2))
+      (should (equal (plist-get res :file) f))
+      (should-not (buffer-modified-p (get-file-buffer f)))
+      (let ((text (test-aip--text f)))
+        (should (string-match-p "^\\*\\* QUESTION Required one" text))
+        (should (string-match-p "^\\*\\* ANSWERED Defaulted one" text))
+        (should (string-match-p "Accepted default: sqlite" text))
+        (should (string-match-p "^\\*\\* QUESTION Optional without default" text))))
+    (let ((res (denote-mcp-plan-accept-default-questions f t)))
+      (should (= (plist-get res :accepted) 1))
+      (should (= (plist-get res :remaining) 1))
+      (let ((text (test-aip--text f)))
+        (should (string-match-p "^\\*\\* ANSWERED Optional without default" text))
+        (should (string-match-p "Optional question deferred/accepted" text))
+        (should (string-match-p "^\\*\\* QUESTION Required one" text))))))
+
+(ert-deftest denote-mcp-plan-set-execution-status-review-and-approved ()
+  "Execution status supports in-review and approved without altering timestamps."
+  (test-aip--with-note f "plan"
+    (denote-mcp-plan-set-execution-status f "in-review")
+    (let ((text (test-aip--text f)))
+      (should (string-match-p "^#\\+execution_status: in-review$" text))
+      (should (string-match-p "^#\\+started:\\s-*$" text))
+      (should (string-match-p "^#\\+finished:\\s-*$" text)))
+    (denote-mcp-plan-set-execution-status f "approved")
+    (let ((text (test-aip--text f)))
+      (should (string-match-p "^#\\+execution_status: approved$" text))
+      (should (string-match-p "^#\\+started:\\s-*$" text))
+      (should (string-match-p "^#\\+finished:\\s-*$" text)))))
+
+(ert-deftest denote-mcp-plan-no-signoff-mcp-tool-exposed ()
+  "Interactive review sign-off is not exposed as an MCP tool."
+  (let ((workflow-tools (mcpkit-service-tools (mcpkit-get-service 'denote-workflow)))
+        (base-tools (mcpkit-service-tools denote-mcp-service)))
+    (seq-do
+     (lambda (name)
+       (should-not (string-match-p "sign\\|approv" name)))
+     (append (map-keys workflow-tools) (map-keys base-tools)))))
 
 (provide 'test-denote-workflow-plan)
 ;;; test-denote-workflow-plan.el ends here

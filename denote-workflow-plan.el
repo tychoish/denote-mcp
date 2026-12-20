@@ -29,6 +29,8 @@
 (require 'org-table)
 (require 'cl-lib)
 (require 'map)
+(require 'seq)
+(require 'subr-x)
 
 (require 'denote-workflow-common)
 
@@ -133,7 +135,10 @@ Returns the absolute file path."
   "Set #+execution_status: to STATUS in the current buffer, stamping timestamps.
 Stamps #+started: the first time STATUS is \"in-progress\" and #+finished:
 the first time it is \"complete\"; an already stamped directive is left
-alone, so repeated calls are idempotent.  Does not save."
+alone, so repeated calls are idempotent.  Other workflow states such as
+\"proposed\", \"in-review\", \"approved\", \"blocked\", and
+\"abandoned\" update #+execution_status: without modifying timestamps.
+Does not save."
   (save-excursion
     (goto-char (point-min))
     (if (re-search-forward "^#\\+execution_status:.*$" nil t)
@@ -150,9 +155,11 @@ alone, so repeated calls are idempotent.  Does not save."
 
 ;;;###autoload
 (defun denote-mcp-plan-set-execution-status (file status)
-  "Set #+execution_status: in FILE to STATUS (\"proposed\", \"in-progress\",
-\"complete\", \"blocked\", or \"abandoned\").  Stamps #+started: and
-#+finished: once; see `denote-mcp-plan--set-execution-status-here'.
+  "Set #+execution_status: in FILE to STATUS.
+STATUS is a workflow state such as \"proposed\", \"in-review\",
+\"approved\", \"in-progress\", \"complete\", \"blocked\", or
+\"abandoned\".  Stamps #+started: and #+finished: once; see
+`denote-mcp-plan--set-execution-status-here'.
 
 Returns the absolute file path."
   (denote-mcp-plan-update file :execution-status status))
@@ -402,7 +409,138 @@ of status to number)."
 
 ;;; ─── Closing and finalization ───────────────────────────────────────────────
 
+(declare-function denote-mcp--mark-executed "denote-workflow" (file))
 (declare-function orgx-mcp-close-task "orgx-mcp" (plan-file))
+
+(defun denote-mcp-plan--question-metadata ()
+  "Return metadata plist for the Org question heading at point.
+Reads `:title', `:id', `:optional', `:default', `:tagged-question', and
+`:line' without moving point."
+  (let* ((tags (org-get-tags nil t))
+         (opt-prop (org-entry-get (point) "OPTIONAL"))
+         (opt-val (and opt-prop (string-trim opt-prop)))
+         (default-prop (org-entry-get (point) "DEFAULT"))
+         (default-val (and default-prop (string-trim default-prop))))
+    (list :title (org-get-heading t t t t)
+          :id (or (org-entry-get (point) "CUSTOM_ID")
+                  (org-entry-get (point) "ID"))
+          :optional (or (and (member "optional" tags) t)
+                        (and opt-val
+                             (not (string-empty-p opt-val))
+                             (not (member (downcase opt-val) '("nil" "no" "false")))))
+          :default (when (and default-val (not (string-empty-p default-val)))
+                     default-val)
+          :tagged-question (and (member "question" tags) t)
+          :line (line-number-at-pos (point) t))))
+
+(defun denote-mcp-plan--log-question-resolution (note)
+  "Transition the heading at point to \"ANSWERED\" and log NOTE in :LOGBOOK:."
+  (save-excursion
+    (let ((mark-active nil))
+      (org-todo "ANSWERED"))
+    (save-restriction
+      (org-narrow-to-subtree)
+      (let ((log-drawer (org-element-map (org-element-parse-buffer) 'drawer
+                          (lambda (d)
+                            (when (equal (org-element-property :drawer-name d) "LOGBOOK")
+                              d))
+                          nil t))
+            (log-entry (format "- State \"ANSWERED\" from \"QUESTION\" %s \\\\\n  %s\n"
+                               (format-time-string "[%Y-%m-%d %a %H:%M]")
+                               note)))
+        (if log-drawer
+            (progn
+              (goto-char (org-element-property :contents-begin log-drawer))
+              (insert log-entry))
+          (org-end-of-meta-data nil)
+          (unless (bolp)
+            (insert "\n"))
+          (insert ":LOGBOOK:\n" log-entry ":END:\n"))))))
+
+;;;###autoload
+(defun denote-mcp-plan-unresolved-questions (file)
+  "Return unresolved QUESTION heading plists in FILE.
+Scans FILE with `org-map-entries' for headings whose `org-get-todo-state'
+is \"QUESTION\" (ignoring \"ANSWERED\", \"IGNORED\", and task states).
+All `QUESTION' headings are collected, including those with the
+`:question:' tag; each plist records `:tagged-question' when `:question:'
+is present in the heading's local tags.
+
+Each plist contains `:title', `:id', `:optional', `:default',
+`:tagged-question', and `:line'."
+  (with-current-buffer (find-file-noselect file)
+    (save-excursion
+      (save-restriction
+        (widen)
+        (let ((questions nil))
+          (org-map-entries
+           (lambda ()
+             (when (equal (org-get-todo-state) "QUESTION")
+               (push (denote-mcp-plan--question-metadata) questions)))
+           nil 'file)
+          (nreverse questions))))))
+
+;;;###autoload
+(defun denote-mcp-plan-question-summary (file)
+  "Return a summary plist of unresolved questions in FILE.
+Keys: `:total', `:required', `:optional', `:with-default', and `:questions'.
+A question is counted as required when neither `:optional' nor `:default'
+is set."
+  (let* ((questions (denote-mcp-plan-unresolved-questions file))
+         (optional-count (length (seq-filter (lambda (q) (plist-get q :optional))
+                                             questions)))
+         (default-count (length (seq-filter (lambda (q) (plist-get q :default))
+                                            questions)))
+         (required-count (length (seq-filter
+                                  (lambda (q)
+                                    (and (not (plist-get q :optional))
+                                         (not (plist-get q :default))))
+                                  questions))))
+    (list :total (length questions)
+          :required required-count
+          :optional optional-count
+          :with-default default-count
+          :questions questions)))
+
+;;;###autoload
+(defun denote-mcp-plan-accept-default-questions (file &optional include-optional)
+  "Resolve unresolved QUESTION headings in FILE that specify a default.
+Transitions every heading in the \"QUESTION\" state with a non-empty
+`:DEFAULT:' property to \"ANSWERED\" and records \"Accepted default:
+<default>\" in its `:LOGBOOK:' drawer.  When INCLUDE-OPTIONAL is
+non-nil, also accept optional questions without a default, logging
+\"Optional question deferred/accepted\".  Required questions stay open.
+
+Saves FILE if modified and returns `(:accepted N :remaining M :file PATH)'."
+  (with-current-buffer (find-file-noselect file)
+    (save-excursion
+      (save-restriction
+        (widen)
+        (let ((accepted 0)
+              (remaining 0))
+          (org-map-entries
+           (lambda ()
+             (when (equal (org-get-todo-state) "QUESTION")
+               (let* ((meta (denote-mcp-plan--question-metadata))
+                      (default-val (plist-get meta :default)))
+                 (cond
+                  (default-val
+                   (denote-mcp-plan--log-question-resolution
+                    (format "Accepted default: %s" default-val))
+                   (setq accepted (1+ accepted)))
+                  ((and include-optional (plist-get meta :optional))
+                   (denote-mcp-plan--log-question-resolution
+                    "Optional question deferred/accepted")
+                   (setq accepted (1+ accepted)))
+                  (t
+                   (setq remaining (1+ remaining)))))))
+           nil 'file)
+          (when (buffer-modified-p)
+            (let ((save-silently t))
+              (save-buffer)))
+          (list :accepted accepted
+                :remaining remaining
+                :file (buffer-file-name)))))))
 
 ;;;###autoload
 (defun denote-mcp-plan-sweep-open-questions (file)
@@ -411,22 +549,8 @@ of status to number)."
     (org-map-entries
      (lambda ()
        (when (member (org-get-todo-state) '("QUESTION" "IGNORED"))
-         (org-todo "ANSWERED")
-         (save-restriction
-           (org-narrow-to-subtree)
-           (let* ((log-drawer (org-element-map (org-element-parse-buffer) 'drawer
-                                (lambda (d)
-                                  (when (equal (org-element-property :drawer-name d) "LOGBOOK")
-                                    d))
-                                nil t))
-                  (log-entry (format "- State \"ANSWERED\" from \"QUESTION\" %s \\\\\n  Resolved upon plan completion.\n"
-                                     (format-time-string "[%Y-%m-%d %a %H:%M]"))))
-             (if log-drawer
-                 (progn
-                   (goto-char (org-element-property :contents-begin log-drawer))
-                   (insert log-entry))
-               (org-end-of-meta-data nil)
-               (insert ":LOGBOOK:\n" log-entry ":END:\n"))))))
+         (denote-mcp-plan--log-question-resolution
+          "Resolved upon plan completion.")))
      nil 'file)
     (save-buffer)))
 
