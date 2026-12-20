@@ -109,6 +109,18 @@
        (should (buffer-modified-p))
        (should (string-match-p "Unsaved text" (buffer-string)))))))
 
+(ert-deftest test-denote-workflow/capture-uses-plan-index ()
+  "Standing plan links prefer the active-plan role over quick tasks."
+  (require 'orgx-mcp)
+  (let ((org-capture-templates
+         '(("artt" "Plans" entry (file "/tmp/active-plans.org") "")
+           ("att" "Quick" entry (file "/tmp/quick.org") "")))
+        captured)
+    (cl-letf (((symbol-function 'orgx-mcp-capture-run)
+               (lambda (target &rest _args) (setq captured target))))
+      (should (eq t (denote-mcp-notes--capture "20261219T120000" "Plan")))
+      (should (equal captured '(file "/tmp/active-plans.org"))))))
+
 (ert-deftest test-denote-workflow/close-preserves-unanswered-questions ()
   (test-aip--with-note file "plan"
 		       (should-error

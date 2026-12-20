@@ -30,6 +30,7 @@
 
 (declare-function orgx-mcp-capture-run "orgx-mcp" (target heading &optional body-str clock-in-p))
 (declare-function orgx-mcp-capture-target "orgx-mcp" (keys))
+(declare-function orgx-capture-register-templates "orgx-capture" ())
 (declare-function orgx-mcp-close-task "orgx-mcp" (file))
 (declare-function orgx-mcp--target-file "orgx-mcp" (target))
 
@@ -56,14 +57,16 @@
   (denote-mcp-notes-create args))
 
 (defun denote-mcp-notes--capture (id title)
-  "Capture a TODO linking denote ID (titled TITLE) to agentic.org.
+  "Capture a TODO linking denote ID (titled TITLE) to the active-plan index.
 Return t, or an error string when capture is unavailable or fails."
   (condition-case err
-      (if (not (and (require 'orgx-mcp nil t) (fboundp 'orgx-mcp-capture-run)))
-          "orgx-mcp is not available"
-        (progn (orgx-mcp-capture-run (orgx-mcp-capture-target '("att" "at"))
-                                     (format "TODO [[denote:%s][%s]]" id title))
-               t))
+      (progn
+        (require 'orgx-mcp)
+        (orgx-capture-register-templates)
+        (orgx-mcp-capture-run
+         (orgx-mcp-capture-target '("artt" "art" "att" "at"))
+         (format "TODO [[denote:%s][%s]]" id title))
+        t)
     (error (error-message-string err))))
 
 ;;;###autoload
@@ -274,7 +277,7 @@ child, an unused signature is assigned as given)."
 						     (unless (fboundp 'orgx-mcp-close-task)
 						       (error "Agenda close capability unavailable"))
 						     (let ((agenda (orgx-mcp--target-file
-								    (orgx-mcp-capture-target '("att" "at")))))
+								    (orgx-mcp-capture-target '("artt" "art" "att" "at")))))
 						       (denote-mcp-notes--with-clean-org agenda
 											 (orgx-mcp-close-task file))))
 						    ('mark_executed
