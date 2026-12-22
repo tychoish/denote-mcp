@@ -132,6 +132,141 @@ It holds the modification times of DIR and its immediate subdirectories."
         (push (cons (car entry) (file-attribute-modification-time (cdr entry))) key)))
     key))
 
+(defun denote-mcp--run-process-async (command args callback &optional directory)
+  "Run COMMAND with ARGS asynchronously and invoke CALLBACK.
+CALLBACK receives (EXIT-STATUS STDOUT STDERR).  Runs in DIRECTORY (default
+`default-directory').  Temporary output buffers are cleaned up before
+CALLBACK runs."
+  (let ((out-buf (generate-new-buffer " *denote-mcp-out*"))
+        (err-buf (generate-new-buffer " *denote-mcp-err*"))
+        (default-directory (or directory default-directory))
+        (finished nil))
+    (condition-case err
+        (make-process
+         :name "denote-mcp-async"
+         :command (cons command args)
+         :buffer out-buf
+         :stderr err-buf
+         :connection-type 'pipe
+         :coding 'utf-8-unix
+         :noquery t
+         :sentinel
+         (lambda (proc _event)
+           (when (and (not finished)
+                      (memq (process-status proc) '(exit signal)))
+             (setq finished t)
+             (let ((status (process-exit-status proc))
+                   (stdout (if (buffer-live-p out-buf)
+                               (with-current-buffer out-buf (buffer-string))
+                             ""))
+                   (stderr (if (buffer-live-p err-buf)
+                               (with-current-buffer err-buf (buffer-string))
+                             "")))
+               (when-let* ((eproc (and (buffer-live-p err-buf)
+                                       (get-buffer-process err-buf))))
+                 (ignore-errors (delete-process eproc)))
+               (when (buffer-live-p out-buf) (kill-buffer out-buf))
+               (when (buffer-live-p err-buf) (kill-buffer err-buf))
+               (funcall callback status stdout stderr)))))
+      (error
+       (when (buffer-live-p out-buf) (kill-buffer out-buf))
+       (when (buffer-live-p err-buf) (kill-buffer err-buf))
+       (signal (car err) (cdr err))))))
+
+(defun denote-mcp--write-sexp-file (file data)
+  "Write Lisp object DATA to FILE in UTF-8 without truncation."
+  (with-temp-file file
+    (let ((print-length nil)
+          (print-level nil)
+          (print-quoted t)
+          (coding-system-for-write 'utf-8-unix))
+      (prin1 data (current-buffer)))))
+
+(defun denote-mcp--read-sexp-file (file)
+  "Read and return one Lisp object from UTF-8 FILE."
+  (with-temp-buffer
+    (let ((coding-system-for-read 'utf-8-unix))
+      (insert-file-contents file))
+    (goto-char (point-min))
+    (read (current-buffer))))
+
+(defun denote-mcp--run-batch-elisp-async (code callback &optional input-data)
+  "Evaluate CODE asynchronously in a fresh `emacs -Q --batch' process.
+CODE is a Lisp form evaluated with `input' bound to INPUT-DATA and the
+parent's `load-path' installed.  CALLBACK is called with (ERR RESULT),
+where ERR is an error message string or nil."
+  (let* ((emacs-bin (expand-file-name invocation-name invocation-directory))
+         (script-file (make-temp-file "denote-mcp-script-" nil ".el"))
+         (input-file (make-temp-file "denote-mcp-in-" nil ".eld"))
+         (output-file (make-temp-file "denote-mcp-out-" nil ".eld"))
+         (dirs (seq-filter (lambda (d) (and (stringp d) (file-directory-p d)))
+                           load-path))
+         (cleanup (lambda ()
+                    (dolist (f (list script-file input-file output-file))
+                      (when (and f (file-exists-p f))
+                        (ignore-errors (delete-file f)))))))
+    (condition-case err
+        (progn
+          (denote-mcp--write-sexp-file input-file input-data)
+          (with-temp-file script-file
+            (let ((print-length nil)
+                  (print-level nil)
+                  (coding-system-for-write 'utf-8-unix))
+              (prin1
+               `(progn
+                  (setq load-path (append ',dirs load-path)
+                        coding-system-for-read 'utf-8-unix
+                        coding-system-for-write 'utf-8-unix
+                        enable-local-variables nil)
+                  (let* ((input (with-temp-buffer
+                                  (insert-file-contents ,input-file)
+                                  (goto-char (point-min))
+                                  (read (current-buffer))))
+                         (res (condition-case e
+                                  (list :ok ,code)
+                                (error (list :err (error-message-string e))))))
+                    (with-temp-file ,output-file
+                      (let ((print-length nil)
+                            (print-level nil))
+                        (prin1 res (current-buffer))))))
+               (current-buffer))))
+          (denote-mcp--run-process-async
+           emacs-bin (list "-Q" "--batch" "-l" script-file)
+           (lambda (status _stdout stderr)
+             (let (payload read-err)
+               (if (and (zerop status) (file-exists-p output-file)
+                        (> (file-attribute-size (file-attributes output-file)) 0))
+                   (condition-case rerr
+                       (setq payload (denote-mcp--read-sexp-file output-file))
+                     (error (setq read-err (error-message-string rerr))))
+                 (setq read-err
+                       (format "Batch process failed (exit %s)%s"
+                               status
+                               (if (string-empty-p (string-trim stderr))
+                                   ""
+                                 (concat ": " (string-trim stderr))))))
+               (funcall cleanup)
+               (cond
+                (read-err (funcall callback read-err nil))
+                ((plist-member payload :err)
+                 (funcall callback (plist-get payload :err) nil))
+                (t (funcall callback nil (plist-get payload :ok))))))))
+      (error
+       (funcall cleanup)
+       (funcall callback (error-message-string err) nil)))))
+
+(defun denote-mcp--filter-notes-by-regexp (notes dir regexp)
+  "Filter NOTES under DIR to those whose relative path matches REGEXP."
+  (if regexp
+      (let ((skip (length dir)))
+        (seq-filter (lambda (n)
+                      (let ((path (denote-mcp--note-path n)))
+                        (string-match-p regexp (if (string-prefix-p dir path)
+                                                   (substring path skip)
+                                                 (file-relative-name path dir)))))
+                    notes))
+    notes))
+
 (defun denote-mcp--notes (&optional regexp)
   "Return `denote-mcp--note' structs for all notes, optionally matching REGEXP.
 REGEXP is matched against the path relative to the denote directory.  The
@@ -149,16 +284,37 @@ repeated calls avoid rescanning the tree."
                          (built (delq nil (mapcar #'denote-mcp--note-from-path files))))
                     (setq denote-mcp--cache (cons key built))
                     built))))
-    (if regexp
-        (let ((skip (length dir)))
-          (seq-filter (lambda (n)
-                        (let ((path (denote-mcp--note-path n)))
-                          ;; Cheaper than `file-relative-name' for the common case.
-                          (string-match-p regexp (if (string-prefix-p dir path)
-                                                     (substring path skip)
-                                                   (file-relative-name path dir)))))
-                      notes))
-      notes)))
+    (denote-mcp--filter-notes-by-regexp notes dir regexp)))
+
+(defun denote-mcp--notes-async (regexp callback)
+  "Call CALLBACK with (ERR NOTES) for notes optionally matching REGEXP.
+Uses the cached note index immediately when warm; otherwise scans the
+denote directory asynchronously in a batch Emacs subprocess."
+  (let* ((dir (denote-mcp-get-directory))
+         (key (denote-mcp--dir-key dir)))
+    (if (equal key (car denote-mcp--cache))
+        (funcall callback nil (denote-mcp--filter-notes-by-regexp
+                               (cdr denote-mcp--cache) dir regexp))
+      (let ((excl-dirs (and (boundp 'denote-excluded-directories-regexp)
+                            denote-excluded-directories-regexp))
+            (excl-files (and (boundp 'denote-excluded-files-regexp)
+                             denote-excluded-files-regexp)))
+        (denote-mcp--run-batch-elisp-async
+         '(progn
+            (require 'denote)
+            (let ((denote-directory (plist-get input :dir))
+                  (denote-excluded-directories-regexp (plist-get input :excl-dirs))
+                  (denote-excluded-files-regexp (plist-get input :excl-files)))
+              (denote-directory-files nil nil t)))
+         (lambda (err files)
+           (if err
+               (funcall callback err nil)
+             (let ((built (delq nil (mapcar #'denote-mcp--note-from-path files))))
+               (when (equal key (denote-mcp--dir-key dir))
+                 (setq denote-mcp--cache (cons key built)))
+               (funcall callback nil
+                        (denote-mcp--filter-notes-by-regexp built dir regexp)))))
+         (list :dir dir :excl-dirs excl-dirs :excl-files excl-files))))))
 
 (defun denote-mcp--all-note-files (&optional regexp)
   "Return list of all regular denote note files matching optional REGEXP."
@@ -387,6 +543,73 @@ single reused buffer."
         (mapcar (lambda (f) (expand-file-name f root))
                 (split-string (buffer-string) "\0" t))))))
 
+(defun denote-mcp--files-containing-async (string files callback)
+  "Asynchronously find members of FILES whose contents include fixed STRING.
+Calls CALLBACK with (ERR MATCHES).  Uses chunked `grep -lFZ' when available."
+  (let ((existing (seq-filter #'file-exists-p files)))
+    (cond
+     ((null existing)
+      (funcall callback nil nil))
+     ((when-let* ((grep (executable-find "grep")))
+        (let ((chunks (seq-partition existing 400))
+              (dir (denote-mcp-get-directory))
+              (acc nil))
+          (cl-labels
+              ((next ()
+                 (if (null chunks)
+                     (funcall callback nil (nreverse acc))
+                   (let ((chunk (pop chunks)))
+                     (denote-mcp--run-process-async
+                      grep (append (list "-lFZ" "-e" string "--") chunk)
+                      (lambda (status stdout stderr)
+                        (if (<= status 1)
+                            (progn
+                              (dolist (f (split-string stdout "\0" t))
+                                (push f acc))
+                              (next))
+                          (funcall callback
+                                   (format "grep failed (exit %s): %s"
+                                           status (string-trim stderr))
+                                   nil)))
+                      dir)))))
+            (next)
+            t))))
+     (t
+      (funcall callback nil (denote-mcp--files-containing string existing))))))
+
+(defun denote-mcp--git-grep-files-async (string dir callback)
+  "Asynchronously find git-tracked files around DIR containing STRING.
+Calls CALLBACK with (ERR FILES)."
+  (if-let* ((root (locate-dominating-file dir ".git"))
+            (git (executable-find "git")))
+      (denote-mcp--run-process-async
+       git (list "grep" "-lFz" "-e" string)
+       (lambda (status stdout _stderr)
+         (funcall callback nil
+                  (when (zerop status)
+                    (mapcar (lambda (f) (expand-file-name f root))
+                            (split-string stdout "\0" t)))))
+       root)
+    (funcall callback nil nil)))
+
+(defun denote-mcp--apply-link-replacements (old-id new-id target-files)
+  "Replace occurrences of OLD-ID with NEW-ID in TARGET-FILES.
+Visits only TARGET-FILES, saves modified buffers, and returns replacement count."
+  (let ((count 0))
+    (denote-mcp-mutating
+     (dolist (path target-files)
+       (when (file-exists-p path)
+         (denote-mcp--with-visited path
+           (goto-char (point-min))
+           (while (search-forward old-id nil t)
+             (replace-match new-id t t)
+             (cl-incf count))
+           (when (buffer-modified-p)
+             (when (derived-mode-p 'org-mode)
+               (ignore-errors (org-element-cache-reset)))
+             (save-buffer))))))
+    count))
+
 (defun denote-mcp--replace-links (old-id new-id &optional files)
   "Replace occurrences of OLD-ID with NEW-ID across denote files.
 FILES limits the search to those paths.  Only files that actually contain
@@ -394,20 +617,8 @@ OLD-ID are visited.  Return the number of
 replacements."
   (let* ((candidates (or files (denote-mcp--all-note-files)))
          (target-files (denote-mcp--files-containing
-                        old-id (seq-filter #'file-exists-p candidates)))
-         (count 0))
-    (denote-mcp-mutating
-     (dolist (path target-files)
-       (denote-mcp--with-visited path
-         (goto-char (point-min))
-         (while (search-forward old-id nil t)
-           (replace-match new-id t t)
-           (cl-incf count))
-         (when (buffer-modified-p)
-           (when (derived-mode-p 'org-mode)
-             (ignore-errors (org-element-cache-reset)))
-           (save-buffer)))))
-    count))
+                        old-id (seq-filter #'file-exists-p candidates))))
+    (denote-mcp--apply-link-replacements old-id new-id target-files)))
 
 ;;; Frontmatter synchronization
 
@@ -590,28 +801,34 @@ Return a list of change descriptions."
   "The Denote `mcpkit-service' instance.")
 
 ;; 1. denote_find (also backs denote_find_by_slug and denote_find_most_recent)
-(cl-defun denote-mcp--find-notes (&key query tags sequence prefix sort limit)
-  "Return up to LIMIT notes matching all given criteria.
-QUERY is a regexp on the relative file name, TAGS a list that must all be
-present, SEQUENCE an exact signature, PREFIX a signature prefix.  SORT is
-`recent' for newest identifier first."
-  (let* ((notes (denote-mcp--notes query))
-         (hits (seq-filter
-                (lambda (n)
-                  (let ((seq (denote-mcp--note-seq n)))
-                    (and (or (null sequence) (equal seq sequence))
-                         (or (null prefix) (and seq (string-prefix-p prefix seq)))
-                         (or (null tags)
-                             (let ((kw (denote-mcp--note-keywords n)))
-                               (seq-every-p (lambda (tg) (member tg kw)) tags))))))
-                notes)))
+(cl-defun denote-mcp--filter-and-sort-notes (notes &key tags sequence prefix sort limit)
+  "Filter NOTES by TAGS, SEQUENCE, PREFIX, SORT, and LIMIT."
+  (let ((hits (seq-filter
+               (lambda (n)
+                 (let ((seq (denote-mcp--note-seq n)))
+                   (and (or (null sequence) (equal seq sequence))
+                        (or (null prefix) (and seq (string-prefix-p prefix seq)))
+                        (or (null tags)
+                            (let ((kw (denote-mcp--note-keywords n)))
+                              (seq-every-p (lambda (tg) (member tg kw)) tags))))))
+               notes)))
     (when (eq sort 'recent)
       (setq hits (sort (copy-sequence hits)
                        (lambda (a b) (string> (file-name-nondirectory (denote-mcp--note-path a))
                                               (file-name-nondirectory (denote-mcp--note-path b)))))))
     (if limit (seq-take hits limit) hits)))
 
+(cl-defun denote-mcp--find-notes (&key query tags sequence prefix sort limit)
+  "Return up to LIMIT notes matching all given criteria.
+QUERY is a regexp on the relative file name, TAGS a list that must all be
+present, SEQUENCE an exact signature, PREFIX a signature prefix.  SORT is
+`recent' for newest identifier first."
+  (denote-mcp--filter-and-sort-notes
+   (denote-mcp--notes query)
+   :tags tags :sequence sequence :prefix prefix :sort sort :limit limit))
+
 (mcpkit-register-tool 'denote_find 'denote
+  :async t
   :description "Find notes by any combination of: regex over the file name (title, keywords, identifier, sequence), required tags, exact sequence, sequence prefix. Optionally newest first. Returns id, sequence, title, keywords, path."
   :input-schema '(:type "object"
                   :properties (:query (:type "string" :description "Regex over the file name (optional)")
@@ -621,14 +838,23 @@ present, SEQUENCE an exact signature, PREFIX a signature prefix.  SORT is
                                :sort (:type "string" :enum ["name" "recent"] :description "recent = newest identifier first")
                                :max_results (:type "integer" :description "Max results (default 50)"))
                   :required [])
-  (mapcar #'denote-mcp--summary
-          (denote-mcp--find-notes
-           :query (plist-get args :query)
-           :tags (seq-into (plist-get args :tags) 'list)
-           :sequence (plist-get args :sequence)
-           :prefix (plist-get args :sequence_prefix)
-           :sort (and (equal (plist-get args :sort) "recent") 'recent)
-           :limit (or (plist-get args :max_results) 50))))
+  (let ((query (plist-get args :query))
+        (tags (seq-into (plist-get args :tags) 'list))
+        (sequence (plist-get args :sequence))
+        (prefix (plist-get args :sequence_prefix))
+        (sort (and (equal (plist-get args :sort) "recent") 'recent))
+        (limit (or (plist-get args :max_results) 50)))
+    (denote-mcp--notes-async
+     query
+     (lambda (err notes)
+       (if err
+           (funcall done err nil)
+         (condition-case e
+             (let ((hits (denote-mcp--filter-and-sort-notes
+                          notes :tags tags :sequence sequence
+                          :prefix prefix :sort sort :limit limit)))
+               (funcall done nil (mapcar #'denote-mcp--summary hits)))
+           (error (funcall done (error-message-string e) nil))))))))
 
 ;; 2. denote_find_by_slug
 (mcpkit-register-tool 'denote_find_by_slug 'denote
@@ -847,7 +1073,32 @@ With KEYWORD-ONLY, ARGS use `set' instead of `new_keywords' and no title."
    t))
 
 ;; Convert Markdown notes to Org, including their body.
+(defun denote-mcp--convert-validate-yaml (file)
+  "Validate YAML front matter of FILE before converting to Org."
+  (with-temp-buffer
+    (insert-file-contents file)
+    (goto-char (point-min))
+    (unless (looking-at "^---[ \t]*$")
+      (error "Missing YAML front matter: %s" file))
+    (forward-line 1)
+    (let (seen)
+      (while (and (not (eobp)) (not (looking-at "^---[ \t]*$")))
+        (unless (looking-at "^\\(title\\|date\\|tags\\|identifier\\|signature\\):[^\n]*$")
+          (error "Unsupported YAML front matter; conversion would lose metadata: %s" file))
+        (let ((key (match-string 1)))
+          (when (member key seen) (error "Duplicate YAML field: %s" key))
+          (push key seen))
+        (forward-line 1)))
+    (when (eobp) (error "Unterminated YAML front matter: %s" file))))
+
+(defun denote-mcp--file-sha256 (file)
+  "Return the SHA-256 hash of FILE's raw bytes."
+  (with-temp-buffer
+    (insert-file-contents-literally file)
+    (secure-hash 'sha256 (current-buffer))))
+
 (mcpkit-register-tool 'denote_convert_to_org 'denote
+  :async t
   :description "Convert a Denote Markdown YAML note and its body to Org, preserving its identifier and signature. Requires denote-convert and denote-sync with Markdown tree-sitter grammars."
   :input-schema '(:type "object"
                   :properties (:file_or_slug (:type "string" :description "Denote Markdown note path, identifier, or slug"))
@@ -865,74 +1116,81 @@ With KEYWORD-ONLY, ARGS use `set' instead of `new_keywords' and no title."
         (error "Save the modified note before conversion: %s" file))
       (when (file-exists-p destination)
         (error "Destination already exists: %s" destination))
-      (require 'denote-convert)
-      (require 'denote-sync)
-      (require 'mdwn)
       (denote-mcp-silently
-       (let* ((source-hash (with-temp-buffer
-                           (insert-file-contents-literally file)
-                           (secure-hash 'sha256 (current-buffer))))
-            (_validated
-             (with-temp-buffer
-               (insert-file-contents file)
-               (goto-char (point-min))
-               (unless (looking-at "^---[ \t]*$")
-                 (error "Missing YAML front matter: %s" file))
-               (forward-line 1)
-               (let (seen)
-                 (while (and (not (eobp)) (not (looking-at "^---[ \t]*$")))
-                   (unless (looking-at "^\\(title\\|date\\|tags\\|identifier\\|signature\\):[^\n]*$")
-                     (error "Unsupported YAML front matter; conversion would lose metadata: %s" file))
-                   (let ((key (match-string 1)))
-                     (when (member key seen) (error "Duplicate YAML field: %s" key))
-                     (push key seen))
-                   (forward-line 1)))
-               (when (eobp) (error "Unterminated YAML front matter: %s" file))))
-            (body (denote-sync--body-without-front-matter file))
-              (mdwn-install-grammars nil)
-              (converted (mdwn-to-org body))
+       (denote-mcp--convert-validate-yaml file)
+       (let* ((source-hash (denote-mcp--file-sha256 file))
               (temp-dir (make-temp-file
                          (expand-file-name ".denote-convert-" (file-name-directory file)) t))
               (temp-source (expand-file-name (file-name-nondirectory file) temp-dir))
               (temp-target (expand-file-name (file-name-nondirectory destination) temp-dir)))
-         (unwind-protect
-             (progn
-               (copy-file file temp-source)
-               (let ((denote-convert-after-conversion-functions nil))
-                 (denote-convert-file-type temp-source 'org))
-               (unless (file-exists-p temp-target)
-                 (error "Converted note has an unexpected filename"))
-               (with-current-buffer (find-file-noselect temp-target)
-                 (unwind-protect
-                     (progn
-                       (goto-char (point-min))
-                       (delete-region (denote-convert--front-matter-end 'org) (point-max))
-                       (goto-char (point-max))
-                       (insert "\n" converted "\n")
-                       (save-buffer))
-                   (kill-buffer (current-buffer))))
-               (unless (equal source-hash
-                              (with-temp-buffer
-                                (insert-file-contents-literally file)
-                                (secure-hash 'sha256 (current-buffer))))
-                 (error "Source changed during conversion: %s" file))
-               ;; Do not replace an existing target, even if it appeared during conversion.
-               (rename-file temp-target destination nil)
-               (condition-case err
-                   (delete-file file)
-                 (error (delete-file destination) (signal (car err) (cdr err))))
-               (when (buffer-live-p visiting)
-                 (with-current-buffer visiting
-                   (set-visited-file-name destination t t)
-                   (revert-buffer t t)))
-               (list :old_path file :new_path destination
-                     :identifier (denote-retrieve-filename-identifier destination)
-                     :file_type "org"))
-           (delete-directory temp-dir t)))))))
+         (copy-file file temp-source)
+         (denote-mcp--run-batch-elisp-async
+          '(progn
+             (require 'cl-lib)
+             (require 'denote)
+             (require 'denote-convert)
+             (require 'denote-sync)
+             (require 'mdwn)
+             (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+                       ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+               (let* ((file (plist-get input :file))
+                      (temp-source (plist-get input :temp-source))
+                      (temp-target (plist-get input :temp-target))
+                      (enable-local-variables nil)
+                      (revert-without-query '(".*"))
+                      (large-file-warning-threshold nil)
+                      (coding-system-for-read 'utf-8)
+                      (coding-system-for-write 'utf-8)
+                      (denote-save-buffers t)
+                      (mdwn-install-grammars nil)
+                      (denote-convert-after-conversion-functions nil)
+                      (body (denote-sync--body-without-front-matter file)))
+                 (let ((converted (mdwn-to-org body)))
+                   (denote-convert-file-type temp-source 'org)
+                   (unless (file-exists-p temp-target)
+                     (error "Converted note has an unexpected filename"))
+                   (with-current-buffer (find-file-noselect temp-target)
+                     (unwind-protect
+                         (progn
+                           (goto-char (point-min))
+                           (delete-region (denote-convert--front-matter-end 'org) (point-max))
+                           (goto-char (point-max))
+                           (insert "\n" converted "\n")
+                           (save-buffer))
+                       (kill-buffer (current-buffer))))
+                   temp-target))))
+          (lambda (err _res)
+            (unwind-protect
+                (if err
+                    (funcall done err nil)
+                  (condition-case e
+                      (denote-mcp-silently
+                       (unless (equal source-hash (denote-mcp--file-sha256 file))
+                         (error "Source changed during conversion: %s" file))
+                       ;; Do not replace an existing target, even if it appeared during conversion.
+                       (rename-file temp-target destination nil)
+                       (condition-case del-err
+                           (delete-file file)
+                         (error (delete-file destination)
+                                (signal (car del-err) (cdr del-err))))
+                       (denote-mcp-invalidate-cache)
+                       (when (buffer-live-p visiting)
+                         (with-current-buffer visiting
+                           (set-visited-file-name destination t t)
+                           (revert-buffer t t)))
+                       (funcall done nil
+                                (list :old_path file :new_path destination
+                                      :identifier (denote-retrieve-filename-identifier destination)
+                                      :file_type "org")))
+                    (error (funcall done (error-message-string e) nil))))
+              (when (file-directory-p temp-dir)
+                (ignore-errors (delete-directory temp-dir t)))))
+          (list :file file :temp-source temp-source :temp-target temp-target)))))))
 
 
 ;; 10. denote_sync_frontmatter
 (mcpkit-register-tool 'denote_sync_frontmatter 'denote
+  :blocking t
   :description "Synchronize note frontmatter (#+identifier:, #+signature:) to match filenames."
   :input-schema '(:type "object"
                   :properties (:file_or_slug (:type "string" :description "Optional single note to sync")))
@@ -1053,34 +1311,76 @@ With KEYWORD-ONLY, ARGS use `set' instead of `new_keywords' and no title."
 
 ;; 15. denote_seq_tree
 (mcpkit-register-tool 'denote_seq_tree 'denote
+  :async t
   :description "List all notes organized in Folgezettel sequence hierarchy. Set titles=false to skip reading titles from the files (faster)."
   :input-schema '(:type "object"
                   :properties (:root_sequence (:type "string" :description "Optional root sequence prefix")
                                :titles (:type "boolean" :description "Read titles from the files (default true)"))
                   :required [])
-  (let* ((root (plist-get args :root_sequence))
-         (titles (not (eq :json-false (plist-get args :titles))))
-         (notes (seq-filter
-                 (lambda (n)
-                   (and (member (denote-mcp--note-ext n) '("org" "md"))
-                        (when-let* ((seq (denote-mcp--note-seq n)))
-                          (or (null root) (string-prefix-p root seq)))))
-                 (denote-mcp--notes)))
-         (sorted (sort (copy-sequence notes)
-                       (lambda (a b) (string< (denote-mcp--note-seq a) (denote-mcp--note-seq b)))))
-         (rows (mapcar
-                (lambda (n)
-                  (list :sequence (denote-mcp--note-seq n)
-                        :id (denote-mcp--note-id n)
-                        :title (if titles
-                                   (denote-mcp--title (denote-mcp--note-path n) (denote-mcp--note-slug n))
-                                 (denote-mcp--note-slug n))
-                        :path (denote-mcp--note-path n)))
-                sorted)))
-    (list :count (length rows) :notes (vconcat rows))))
+  (let ((root (plist-get args :root_sequence))
+        (titles (not (eq :json-false (plist-get args :titles)))))
+    (denote-mcp--notes-async
+     nil
+     (lambda (err notes)
+       (if err
+           (funcall done err nil)
+         (condition-case e
+             (let* ((filtered (seq-filter
+                               (lambda (n)
+                                 (and (member (denote-mcp--note-ext n) '("org" "md"))
+                                      (when-let* ((seq (denote-mcp--note-seq n)))
+                                        (or (null root) (string-prefix-p root seq)))))
+                               notes))
+                    (sorted (sort (copy-sequence filtered)
+                                  (lambda (a b) (string< (denote-mcp--note-seq a)
+                                                         (denote-mcp--note-seq b))))))
+               (if (or (not titles) (null sorted))
+                   (let ((rows (mapcar
+                                (lambda (n)
+                                  (list :sequence (denote-mcp--note-seq n)
+                                        :id (denote-mcp--note-id n)
+                                        :title (denote-mcp--note-slug n)
+                                        :path (denote-mcp--note-path n)))
+                                sorted)))
+                     (funcall done nil (list :count (length rows) :notes (vconcat rows))))
+                 (denote-mcp--run-batch-elisp-async
+                  '(mapcar
+                    (lambda (entry)
+                      (let* ((file (car entry))
+                             (fallback (cdr entry))
+                             (head (with-temp-buffer
+                                     (let ((file-name-handler-alist nil)
+                                           (coding-system-for-read 'utf-8-unix)
+                                           (inhibit-modification-hooks t))
+                                       (insert-file-contents file nil 0 1024))
+                                     (buffer-string)))
+                             (case-fold-search t))
+                        (or (cond
+                             ((string-match "^#\\+title:[ \t]*\\(.+?\\)[ \t]*$" head)
+                              (match-string 1 head))
+                             ((string-match "^title:[ \t]*\"?\\([^\"\n]+?\\)\"?[ \t]*$" head)
+                              (match-string 1 head)))
+                            fallback)))
+                    input)
+                  (lambda (terr title-list)
+                    (if terr
+                        (funcall done terr nil)
+                      (let ((rows (cl-mapcar
+                                   (lambda (n title)
+                                     (list :sequence (denote-mcp--note-seq n)
+                                           :id (denote-mcp--note-id n)
+                                           :title title
+                                           :path (denote-mcp--note-path n)))
+                                   sorted title-list)))
+                        (funcall done nil (list :count (length rows) :notes (vconcat rows))))))
+                  (mapcar (lambda (n)
+                            (cons (denote-mcp--note-path n) (denote-mcp--note-slug n)))
+                          sorted))))
+           (error (funcall done (error-message-string e) nil))))))))
 
 ;; 16. denote_verify
 (mcpkit-register-tool 'denote_verify 'denote
+  :blocking t
   :description "Validate sequence integrity, check for missing parent stubs, and report all sequences. Also repairs frontmatter that disagrees with file names unless fix_frontmatter is false."
   :input-schema '(:type "object"
                   :properties (:quiet (:type "boolean" :description "If true, skip full sequence list")
@@ -1126,6 +1426,7 @@ With KEYWORD-ONLY, ARGS use `set' instead of `new_keywords' and no title."
 
 ;; 18. denote_insert_dblock
 (mcpkit-register-tool 'denote_insert_dblock 'denote
+  :blocking t
   :description "Insert and update an Org dynamic block (denote-backlinks, denote-links, denote-sequence) in a note."
   :input-schema '(:type "object"
                   :properties (:file_or_slug (:type "string" :description "Target note slug or file")
@@ -1156,6 +1457,7 @@ With KEYWORD-ONLY, ARGS use `set' instead of `new_keywords' and no title."
 
 ;; 19. denote_redate
 (mcpkit-register-tool 'denote_redate 'denote
+  :async t
   :description "Backdate a note's identifier and rewrite links to it in one call. scope=notes (default) rewrites inside the denote directory; scope=repo also rewrites every git-tracked file in the enclosing repository."
   :input-schema '(:type "object"
                   :properties (:file_or_slug (:type "string" :description "Target note slug or file")
@@ -1164,25 +1466,48 @@ With KEYWORD-ONLY, ARGS use `set' instead of `new_keywords' and no title."
                   :required ["file_or_slug" "new_identifier"])
   (let* ((target (plist-get args :file_or_slug))
          (new-id (plist-get args :new_identifier))
+         (repo-scope (equal (plist-get args :scope) "repo"))
          (file (denote-mcp--find-file target)))
-    (unless file (error "Target note not found: %s" target))
+    (unless file (error "Note not found for: %s" target))
     (let* ((parsed (denote-mcp--parse-filename file))
            (old-id (plist-get parsed :id))
-           (new-path (denote-mcp--set-identifier file new-id))
-           (links-fixed 0))
-      (when (and new-path old-id (not (string= old-id new-id)))
-        (setq links-fixed
-              (denote-mcp--replace-links
-               old-id new-id
-               (if (equal (plist-get args :scope) "repo")
-                   (delete-dups
-                    (append (denote-mcp--all-note-files)
-                            (denote-mcp--git-grep-files old-id (denote-mcp-get-directory))))
-                 nil))))
-      (list :new_path new-path
-            :old_identifier old-id
-            :new_identifier new-id
-            :links_updated links-fixed))))
+           (new-path (denote-mcp--set-identifier file new-id)))
+      (if (not (and new-path old-id (not (string= old-id new-id))))
+          (funcall done nil (list :new_path new-path
+                                  :old_identifier old-id
+                                  :new_identifier new-id
+                                  :links_updated 0))
+        (let ((dir (denote-mcp-get-directory))
+              (finish (lambda (target-files)
+                        (condition-case e
+                            (let ((links-fixed (denote-mcp--apply-link-replacements
+                                                old-id new-id
+                                                (delete-dups
+                                                 (mapcar #'expand-file-name target-files)))))
+                              (funcall done nil
+                                       (list :new_path new-path
+                                             :old_identifier old-id
+                                             :new_identifier new-id
+                                             :links_updated links-fixed)))
+                          (error (funcall done (error-message-string e) nil))))))
+          (denote-mcp--notes-async
+           nil
+           (lambda (nerr notes)
+             (if nerr
+                 (funcall done nerr nil)
+               (denote-mcp--files-containing-async
+                old-id (mapcar #'denote-mcp--note-path notes)
+                (lambda (gerr note-matches)
+                  (if gerr
+                      (funcall done gerr nil)
+                    (if (not repo-scope)
+                        (funcall finish note-matches)
+                      (denote-mcp--git-grep-files-async
+                       old-id dir
+                       (lambda (rerr repo-matches)
+                         (if rerr
+                             (funcall done rerr nil)
+                           (funcall finish (append note-matches repo-matches)))))))))))))))))
 
 ;; 20. denote_suggest_parent
 (defconst denote-mcp--category-body-threshold 600
@@ -1361,16 +1686,70 @@ runs in the git repository containing the denote directory."
                          (forward-line 1))
                        (mapconcat #'identity (seq-take (nreverse lines) 20) "\n")))))))))))
 
+(defun denote-mcp--find-authorship-async (phrase pathspecs show done)
+  "Asynchronously find the earliest commit introducing PHRASE.
+PATHSPECS limit the search; SHOW includes matching diff lines.  Invokes
+DONE with (ERR RESULT)."
+  (let* ((dir (denote-mcp-get-directory))
+         (repo-dir (or (locate-dominating-file dir ".git") dir))
+         (specs (or pathspecs '(".")))
+         (git (executable-find "git")))
+    (if (not git)
+        (funcall done "Git is not available" nil)
+      (denote-mcp--run-process-async
+       git (append (list "log" "--all" "--reverse" "-S" phrase "--format=%H" "--") specs)
+       (lambda (status stdout stderr)
+         (if (not (zerop status))
+             (funcall done (format "git log failed (exit %s): %s"
+                                   status (string-trim stderr))
+                      nil)
+           (let ((commit (car (split-string stdout "\n" t))))
+             (if (or (null commit) (string-empty-p commit))
+                 (funcall done nil (list :found :json-false :phrase phrase))
+               (denote-mcp--run-process-async
+                git (list "log" "-1" "--date=iso-strict" "--format=%ad%x00%s" commit)
+                (lambda (istatus istdout istderr)
+                  (if (not (zerop istatus))
+                      (funcall done (format "git log failed (exit %s): %s"
+                                            istatus (string-trim istderr))
+                               nil)
+                    (let* ((info (split-string (string-trim-right istdout) "\0"))
+                           (base (list :found t :commit commit
+                                       :date (car info) :subject (cadr info))))
+                      (if (not show)
+                          (funcall done nil base)
+                        (denote-mcp--run-process-async
+                         git (append (list "show" commit "--") specs)
+                         (lambda (sstatus sstdout sstderr)
+                           (if (not (zerop sstatus))
+                               (funcall done (format "git show failed (exit %s): %s"
+                                                     sstatus (string-trim sstderr))
+                                        nil)
+                             (let ((lines (seq-filter (lambda (line)
+                                                        (string-search phrase line))
+                                                      (split-string sstdout "\n"))))
+                               (funcall done nil
+                                        (append base
+                                                (list :excerpt
+                                                      (mapconcat #'identity
+                                                                 (seq-take lines 20)
+                                                                 "\n")))))))
+                         repo-dir)))))
+                repo-dir)))))
+       repo-dir))))
+
 (mcpkit-register-tool 'denote_find_authorship 'denote
+  :async t
   :description "Find the earliest commit (all refs, all files) that introduced a phrase, to recover a note's real authorship date after migrations stamped it with the migration date. Verify with show=true: reused prose can give false matches."
   :input-schema '(:type "object"
                   :properties (:phrase (:type "string" :description "Unique phrase from the text (fixed string)")
                                :pathspecs (:type "array" :items (:type "string") :description "Optional git pathspecs")
                                :show (:type "boolean" :description "Include the matching diff lines"))
                   :required ["phrase"])
-  (denote-mcp-find-authorship (plist-get args :phrase)
-                              (denote-mcp--list (plist-get args :pathspecs))
-                              (eq t (plist-get args :show))))
+  (denote-mcp--find-authorship-async (plist-get args :phrase)
+                                     (denote-mcp--list (plist-get args :pathspecs))
+                                     (eq t (plist-get args :show))
+                                     done))
 
 ;;;###autoload
 (defun denote-mcp-register ()

@@ -27,10 +27,29 @@
          (delete-directory temp-dir t)))))
 
 ;; Helpers for the tests below.
+(defun test-denote-mcp--await (tool args &optional timeout)
+  "Invoke TOOL handler with ARGS, waiting up to TIMEOUT seconds for callback.
+Returns (ERR . RESULT)."
+  (let ((done-p nil)
+        (outcome nil)
+        (deadline (+ (float-time) (or timeout 15.0))))
+    (funcall (mcpkit-tool-handler tool) args
+             (lambda (err res)
+               (setq outcome (cons err res)
+                     done-p t)))
+    (while (and (not done-p) (< (float-time) deadline))
+      (accept-process-output nil 0.02))
+    (unless done-p
+      (error "Timed out waiting for tool `%s'" (mcpkit-tool-name tool)))
+    outcome))
+
 (defun test-denote-mcp--call (name &rest args)
   "Call the denote tool NAME with ARGS and return its result."
-  (funcall (mcpkit-tool-handler (gethash name (mcpkit-service-tools denote-mcp-service)))
-           args (lambda (_status r) r)))
+  (let* ((tool (gethash name (mcpkit-service-tools denote-mcp-service)))
+         (res (test-denote-mcp--await tool args)))
+    (when (car res)
+      (error "%s" (car res)))
+    (cdr res)))
 
 (defun test-denote-mcp--note (title &rest args)
   "Create a note TITLE with ARGS (plist for denote_create_note), return its path."
@@ -167,9 +186,8 @@
 
       ;; Test denote_find
       (let* ((find-tool (gethash "denote_find" (mcpkit-service-tools svc)))
-             (find-res (funcall (mcpkit-tool-handler find-tool)
-                                (list :query "Beta" :max_results 10)
-                                (lambda (_status r) r))))
+             (find-res (cdr (test-denote-mcp--await find-tool
+                                                    (list :query "Beta" :max_results 10)))))
         (should (= (length find-res) 1))
         (should (equal (plist-get (car find-res) :title) "Beta Two")))
 
@@ -236,9 +254,7 @@
           (should (file-exists-p (plist-get set-res :path))))
 
         ;; Inspect tree
-        (let ((tree-res (funcall (mcpkit-tool-handler tree-tool)
-                                 (list :root_sequence "1")
-                                 (lambda (_status r) r))))
+        (let ((tree-res (cdr (test-denote-mcp--await tree-tool (list :root_sequence "1")))))
           (should (= (plist-get tree-res :count) 3)))
 
         ;; Next sequence calculations
@@ -282,9 +298,7 @@
             (should (equal (plist-get rep-res :status) "reparented_recursive"))
             (should (file-exists-p (plist-get rep-res :source)))
             ;; Child 2a must also have been recursively reparented under root sequence 1
-            (let ((tree-after (funcall (mcpkit-tool-handler tree-tool)
-                                       (list :root_sequence "1")
-                                       (lambda (_status r) r))))
+            (let ((tree-after (cdr (test-denote-mcp--await tree-tool (list :root_sequence "1")))))
               (should (= (plist-get tree-after :count) 5)))))))))
 
 (ert-deftest test-denote-mcp/redate-and-links ()
@@ -307,10 +321,11 @@
 
         ;; Redate Note A
         (let* ((new-id "20260925T120000")
-               (redate-res (funcall (mcpkit-tool-handler redate-tool)
-                                    (list :file_or_slug "target-note"
-                                          :new_identifier new-id)
-                                    (lambda (_status r) r))))
+               (outcome (test-denote-mcp--await
+                         redate-tool
+                         (list :file_or_slug "target-note"
+                               :new_identifier new-id)))
+               (redate-res (progn (should-not (car outcome)) (cdr outcome))))
           (should (equal (plist-get redate-res :new_identifier) new-id))
           (should (> (plist-get redate-res :links_updated) 0))
 
@@ -414,10 +429,11 @@
       (with-temp-file path
         (insert "---\ntitle: Sample\ndate: 2026-01-01\ntags: [test]\nidentifier: 20260101T120000\nsignature: 1a\n---\n\n# Heading\n\n| Name | Value |\n|---|---|\n| A | B |\n\n[Plan](denote:20260101T130000)\n"))
       (let* ((visiting (find-file-noselect path))
-             (result (funcall (mcpkit-tool-handler tool) (list :file_or_slug path)
-                              (lambda (err value)
-                                (when err (error "Conversion failed: %s" err))
-                                value))))
+             (outcome (test-denote-mcp--await tool (list :file_or_slug path)))
+             (result (progn
+                       (when (car outcome)
+                         (error "Conversion failed: %s" (car outcome)))
+                       (cdr outcome))))
         (should (equal (buffer-file-name visiting) new))
         (kill-buffer visiting)
         (should (equal (plist-get result :new_path) new))
@@ -435,17 +451,16 @@
   (test-mcpkit--with-temp-denote
     (let* ((path (expand-file-name "20260101T120000--sample.md" denote-directory))
            (new (concat (file-name-sans-extension path) ".org"))
-           (tool (gethash "denote_convert_to_org" (mcpkit-service-tools (denote-mcp-register))))
-           (handler (mcpkit-tool-handler tool)))
+           (tool (gethash "denote_convert_to_org" (mcpkit-service-tools (denote-mcp-register)))))
       (with-temp-file path (insert "---\ntitle: Sample\nidentifier: 20260101T120000\n---\n\n# Text\n"))
       (with-temp-file new (insert "existing"))
-      (should (stringp (funcall handler (list :file_or_slug path) (lambda (err _r) err))))
+      (should (stringp (car (test-denote-mcp--await tool (list :file_or_slug path)))))
       (delete-file new)
       (let ((buffer (find-file-noselect path)))
         (unwind-protect
             (progn
               (with-current-buffer buffer (goto-char (point-max)) (insert "unsaved"))
-              (should (stringp (funcall handler (list :file_or_slug path) (lambda (err _r) err))))
+              (should (stringp (car (test-denote-mcp--await tool (list :file_or_slug path)))))
               (should (file-exists-p path))
               (should-not (file-exists-p new)))
           (with-current-buffer buffer (set-buffer-modified-p nil))
@@ -455,31 +470,31 @@
   "Do not discard extra YAML metadata or accept malformed front matter."
   (test-mcpkit--with-temp-denote
     (let* ((path (expand-file-name "20260101T120000--sample.md" denote-directory))
-           (tool (gethash "denote_convert_to_org" (mcpkit-service-tools (denote-mcp-register))))
-           (handler (mcpkit-tool-handler tool)))
+           (tool (gethash "denote_convert_to_org" (mcpkit-service-tools (denote-mcp-register)))))
       (dolist (content '("---\ntitle: Sample\ngdocs_id: abc\n---\n\n# Heading\n"
                          "---\ntitle: Sample\n\n# Missing delimiter\n"
                          "---\ntitle: Sample\ntitle: Other\n---\n\n# Heading\n"))
         (with-temp-file path (insert content))
-        (should (stringp (funcall handler (list :file_or_slug path) (lambda (err _r) err))))
+        (should (stringp (car (test-denote-mcp--await tool (list :file_or_slug path)))))
         (should (equal (with-temp-buffer (insert-file-contents path) (buffer-string)) content))
         (should-not (file-exists-p (concat (file-name-sans-extension path) ".org")))))))
 
 (ert-deftest test-denote-mcp/convert-refuses-concurrent-change ()
-  "Preserve source changes made during Markdown conversion."
+  "Preserve source changes made during asynchronous Markdown conversion."
   (test-mcpkit--with-temp-denote
-    (require 'mdwn)
     (let* ((path (expand-file-name "20260101T120000--sample.md" denote-directory))
-           (tool (gethash "denote_convert_to_org" (mcpkit-service-tools (denote-mcp-register))))
-           (original (symbol-function 'mdwn-to-org)))
+           (tool (gethash "denote_convert_to_org" (mcpkit-service-tools (denote-mcp-register)))))
       (with-temp-file path
         (insert "---\ntitle: Sample\nidentifier: 20260101T120000\n---\n\n# Heading\n"))
-      (cl-letf (((symbol-function 'mdwn-to-org)
-                 (lambda (body)
-                   (prog1 (funcall original body)
-                     (with-temp-buffer (insert "New data") (append-to-file (point-min) (point-max) path))))))
-        (let ((err (funcall (mcpkit-tool-handler tool) (list :file_or_slug path)
-                            (lambda (err _r) err))))
+      (cl-letf (((symbol-function 'denote-mcp--run-batch-elisp-async)
+                 (lambda (_code callback &optional input-data)
+                   (with-temp-file (plist-get input-data :temp-target)
+                     (insert "#+title: Sample\n\n* Heading\n"))
+                   (with-temp-buffer
+                     (insert "New data")
+                     (append-to-file (point-min) (point-max) path))
+                   (funcall callback nil (plist-get input-data :temp-target)))))
+        (let ((err (car (test-denote-mcp--await tool (list :file_or_slug path)))))
           (should (stringp err))
           (should (string-match-p "Source changed during conversion" err))))
       (should (file-exists-p path))
@@ -762,6 +777,71 @@
       (should (eq :json-false (plist-get (test-denote-mcp--call "denote_find_authorship"
                                                                 :phrase "never-written")
                                          :found))))))
+
+;;; Execution mode metadata and async fast paths
+
+(ert-deftest test-denote-mcp/execution-mode-metadata ()
+  "Verify `:async t' and `:blocking t' metadata on migrated denote tools."
+  (let ((tools (mcpkit-service-tools (denote-mcp-register))))
+    (dolist (name '("denote_convert_to_org" "denote_redate"
+                    "denote_find_authorship" "denote_find" "denote_seq_tree"))
+      (let ((tool (gethash name tools)))
+        (should tool)
+        (should (eq (mcpkit-tool-async tool) t))
+        (should-not (mcpkit-tool-blocking tool))
+        (should (eq (mcpkit-tool-execution-mode tool) 'async))))
+    (dolist (name '("denote_sync_frontmatter" "denote_verify" "denote_insert_dblock"))
+      (let ((tool (gethash name tools)))
+        (should tool)
+        (should (eq (mcpkit-tool-blocking tool) t))
+        (should-not (mcpkit-tool-async tool))
+        (should (eq (mcpkit-tool-execution-mode tool) 'blocking))))))
+
+(ert-deftest test-denote-mcp/find-warm-vs-cold-cache ()
+  "`denote_find' skips subprocess on warm cache and scans async on cold cache."
+  (test-mcpkit--with-temp-denote
+    (test-denote-mcp--note "Cached Alpha" :keywords ["alpha"] :sequence "1")
+    (denote-mcp-invalidate-cache)
+    (let ((batch-calls 0)
+          (orig (symbol-function 'denote-mcp--run-batch-elisp-async)))
+      (cl-letf (((symbol-function 'denote-mcp--run-batch-elisp-async)
+                 (lambda (code cb &optional input)
+                   (cl-incf batch-calls)
+                   (funcall orig code cb input))))
+        ;; Cold cache runs async batch scan.
+        (let ((res1 (test-denote-mcp--call "denote_find" :tags ["alpha"])))
+          (should (= batch-calls 1))
+          (should (= (length res1) 1))
+          (should (equal (plist-get (car res1) :title) "Cached Alpha")))
+        ;; Warm cache returns immediately with no batch scan.
+        (let ((res2 (test-denote-mcp--call "denote_find" :tags ["alpha"])))
+          (should (= batch-calls 1))
+          (should (= (length res2) 1)))))))
+
+(ert-deftest test-denote-mcp/seq-tree-filename-vs-titles ()
+  "`denote_seq_tree' skips title scan when titles=false and warm."
+  (test-mcpkit--with-temp-denote
+    (test-denote-mcp--note "Pretty Title" :sequence "1")
+    ;; Warm cache.
+    (denote-mcp--notes)
+    (let ((batch-calls 0)
+          (orig (symbol-function 'denote-mcp--run-batch-elisp-async)))
+      (cl-letf (((symbol-function 'denote-mcp--run-batch-elisp-async)
+                 (lambda (code cb &optional input)
+                   (cl-incf batch-calls)
+                   (funcall orig code cb input))))
+        ;; Pure filename mode stays fast without subprocess.
+        (let ((fast (test-denote-mcp--call "denote_seq_tree" :titles :json-false)))
+          (should (= batch-calls 0))
+          (should (= (plist-get fast :count) 1))
+          (should (equal (plist-get (aref (plist-get fast :notes) 0) :title)
+                         "pretty-title")))
+        ;; Default titles=true reads front matter titles asynchronously.
+        (let ((full (test-denote-mcp--call "denote_seq_tree")))
+          (should (= batch-calls 1))
+          (should (= (plist-get full :count) 1))
+          (should (equal (plist-get (aref (plist-get full :notes) 0) :title)
+                         "Pretty Title")))))))
 
 (provide 'test-denote-mcp)
 ;;; test-denote-mcp.el ends here
