@@ -580,17 +580,24 @@ Calls CALLBACK with (ERR MATCHES).  Uses chunked `grep -lFZ' when available."
 (defun denote-mcp--git-grep-files-async (string dir callback)
   "Asynchronously find git-tracked files around DIR containing STRING.
 Calls CALLBACK with (ERR FILES)."
-  (if-let* ((root (locate-dominating-file dir ".git"))
-            (git (executable-find "git")))
+  (let ((root (locate-dominating-file dir ".git"))
+        (git (executable-find "git")))
+    (cond
+     ((not root) (funcall callback (format "No Git repository encloses %s" dir) nil))
+     ((not git) (funcall callback "Git executable not found" nil))
+     (t
       (denote-mcp--run-process-async
        git (list "grep" "-lFz" "-e" string)
-       (lambda (status stdout _stderr)
-         (funcall callback nil
-                  (when (zerop status)
-                    (mapcar (lambda (f) (expand-file-name f root))
-                            (split-string stdout "\0" t)))))
-       root)
-    (funcall callback nil nil)))
+       (lambda (status stdout stderr)
+         (pcase status
+           (0 (funcall callback nil
+                       (mapcar (lambda (file) (expand-file-name file root))
+                               (split-string stdout "\0" t))))
+           (1 (funcall callback nil nil))
+           (_ (funcall callback
+                       (format "git grep failed (exit %s): %s" status (string-trim stderr))
+                       nil))))
+       root)))))
 
 (defun denote-mcp--apply-link-replacements (old-id new-id target-files)
   "Replace occurrences of OLD-ID with NEW-ID in TARGET-FILES.
@@ -1097,6 +1104,16 @@ With KEYWORD-ONLY, ARGS use `set' instead of `new_keywords' and no title."
     (insert-file-contents-literally file)
     (secure-hash 'sha256 (current-buffer))))
 
+(defun denote-mcp--conversion-visiting-buffers (file)
+  "Return the buffers visiting FILE, including buffers opened via symlinks."
+  (let ((true-name (file-truename file)))
+    (seq-filter (lambda (buffer)
+                  (with-current-buffer buffer
+                    (and buffer-file-name
+                         (or (equal buffer-file-name file)
+                             (equal buffer-file-truename true-name)))))
+                (buffer-list))))
+
 (mcpkit-register-tool 'denote_convert_to_org 'denote
   :async t
   :description "Convert a Denote Markdown YAML note and its body to Org, preserving its identifier and signature. Requires denote-convert and denote-sync with Markdown tree-sitter grammars."
@@ -1110,10 +1127,13 @@ With KEYWORD-ONLY, ARGS use `set' instead of `new_keywords' and no title."
       (error "Expected a Denote Markdown YAML note: %s" file))
     (unless (denote-retrieve-filename-identifier file)
       (error "Note has no Denote identifier: %s" file))
-    (let ((visiting (get-file-buffer file))
-          (destination (concat (file-name-sans-extension file) ".org")))
-      (when (and visiting (buffer-modified-p visiting))
+    (let* ((buffers (denote-mcp--conversion-visiting-buffers file))
+           (visiting (car buffers))
+           (destination (concat (file-name-sans-extension file) ".org")))
+      (when (seq-some #'buffer-modified-p buffers)
         (error "Save the modified note before conversion: %s" file))
+      (when (cdr buffers)
+        (error "Close duplicate visiting buffers before conversion: %s" file))
       (when (file-exists-p destination)
         (error "Destination already exists: %s" destination))
       (denote-mcp-silently
@@ -1167,6 +1187,10 @@ With KEYWORD-ONLY, ARGS use `set' instead of `new_keywords' and no title."
                       (denote-mcp-silently
                        (unless (equal source-hash (denote-mcp--file-sha256 file))
                          (error "Source changed during conversion: %s" file))
+                       (let ((current (denote-mcp--conversion-visiting-buffers file)))
+                         (unless (and (equal current buffers)
+                                      (not (seq-some #'buffer-modified-p current)))
+                           (error "Visiting buffers changed during conversion: %s" file)))
                        ;; Do not replace an existing target, even if it appeared during conversion.
                        (rename-file temp-target destination nil)
                        (condition-case del-err
@@ -1455,10 +1479,69 @@ With KEYWORD-ONLY, ARGS use `set' instead of `new_keywords' and no title."
        (save-buffer)
        (list :path file :block_type btype :updated t)))))
 
+(defun denote-mcp--redate-rewrite-links (result repo-scope done)
+  "Rewrite links after the rename described by RESULT, then call DONE.
+REPO-SCOPE includes tracked files in the surrounding Git repository."
+  (let ((old-id (plist-get result :old_identifier))
+        (new-id (plist-get result :new_identifier))
+        (failures nil)
+        (count 0))
+    (cl-labels
+        ((record-failure (stage err &optional path)
+           (push (append (list :stage stage :error err)
+                         (when path (list :path path)))
+                 failures))
+         (finish (paths)
+           (dolist (path (delete-dups (mapcar #'expand-file-name paths)))
+             (condition-case err
+                 (progn
+                   (unless (file-exists-p path)
+                     (error "Link target disappeared during redating"))
+                   (cl-incf count (denote-mcp--apply-link-replacements
+                                   old-id new-id (list path))))
+               (error (record-failure "link-rewrite" (error-message-string err) path))))
+           (setq result (plist-put result :links_updated count))
+           (when failures
+             (setq result (append result
+                                  (list :partial_success t
+                                        :failed_work (vconcat (nreverse failures))))))
+           (funcall done nil result))
+         (search-files (search args callback)
+           (let ((called nil))
+             (condition-case err
+                 (apply search
+                        (append args
+                                (list (lambda (err matches)
+                                        (setq called t)
+                                        (funcall callback err matches)))))
+               (error (if called
+                          (signal (car err) (cdr err))
+                        (funcall callback (error-message-string err) nil))))))
+         (search-repo (note-matches)
+           (if repo-scope
+               (search-files
+                #'denote-mcp--git-grep-files-async (list old-id (denote-mcp-get-directory))
+                (lambda (err repo-matches)
+                  (when err (record-failure "repo-search" err))
+                  (finish (append note-matches repo-matches))))
+             (finish note-matches))))
+      (search-files
+       #'denote-mcp--notes-async (list nil)
+       (lambda (err notes)
+         (if err
+             (progn
+               (record-failure "notes-index" err)
+               (search-repo nil))
+           (search-files
+            #'denote-mcp--files-containing-async (list old-id (mapcar #'denote-mcp--note-path notes))
+            (lambda (err matches)
+              (when err (record-failure "notes-search" err))
+              (search-repo matches)))))))))
+
 ;; 19. denote_redate
 (mcpkit-register-tool 'denote_redate 'denote
   :async t
-  :description "Backdate a note's identifier and rewrite links to it in one call. scope=notes (default) rewrites inside the denote directory; scope=repo also rewrites every git-tracked file in the enclosing repository."
+  :description "Backdate a note's identifier and rewrite links to it in one call. scope=notes (default) rewrites inside the denote directory; scope=repo also rewrites every git-tracked file in the enclosing repository. If link rewriting is incomplete after the note moves, returns partial_success and failed_work with the completed count."
   :input-schema '(:type "object"
                   :properties (:file_or_slug (:type "string" :description "Target note slug or file")
                                :new_identifier (:type "string" :description "New identifier YYYYMMDDTHHMMSS")
@@ -1469,45 +1552,15 @@ With KEYWORD-ONLY, ARGS use `set' instead of `new_keywords' and no title."
          (repo-scope (equal (plist-get args :scope) "repo"))
          (file (denote-mcp--find-file target)))
     (unless file (error "Note not found for: %s" target))
-    (let* ((parsed (denote-mcp--parse-filename file))
-           (old-id (plist-get parsed :id))
-           (new-path (denote-mcp--set-identifier file new-id)))
-      (if (not (and new-path old-id (not (string= old-id new-id))))
-          (funcall done nil (list :new_path new-path
-                                  :old_identifier old-id
-                                  :new_identifier new-id
-                                  :links_updated 0))
-        (let ((dir (denote-mcp-get-directory))
-              (finish (lambda (target-files)
-                        (condition-case e
-                            (let ((links-fixed (denote-mcp--apply-link-replacements
-                                                old-id new-id
-                                                (delete-dups
-                                                 (mapcar #'expand-file-name target-files)))))
-                              (funcall done nil
-                                       (list :new_path new-path
-                                             :old_identifier old-id
-                                             :new_identifier new-id
-                                             :links_updated links-fixed)))
-                          (error (funcall done (error-message-string e) nil))))))
-          (denote-mcp--notes-async
-           nil
-           (lambda (nerr notes)
-             (if nerr
-                 (funcall done nerr nil)
-               (denote-mcp--files-containing-async
-                old-id (mapcar #'denote-mcp--note-path notes)
-                (lambda (gerr note-matches)
-                  (if gerr
-                      (funcall done gerr nil)
-                    (if (not repo-scope)
-                        (funcall finish note-matches)
-                      (denote-mcp--git-grep-files-async
-                       old-id dir
-                       (lambda (rerr repo-matches)
-                         (if rerr
-                             (funcall done rerr nil)
-                           (funcall finish (append note-matches repo-matches)))))))))))))))))
+    (let* ((old-id (plist-get (denote-mcp--parse-filename file) :id))
+           (new-path (denote-mcp--set-identifier file new-id))
+           (result (list :new_path new-path
+                         :old_identifier old-id
+                         :new_identifier new-id
+                         :links_updated 0)))
+      (if (and new-path old-id (not (string= old-id new-id)))
+          (denote-mcp--redate-rewrite-links result repo-scope done)
+        (funcall done nil result)))))
 
 ;; 20. denote_suggest_parent
 (defconst denote-mcp--category-body-threshold 600
