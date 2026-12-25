@@ -966,5 +966,139 @@ Returns (ERR . RESULT)."
           (should (equal (plist-get (aref (plist-get full :notes) 0) :title)
                          "Pretty Title")))))))
 
+(ert-deftest test-denote-mcp/seq-set-markdown-yaml ()
+  "`denote_seq_set' updates YAML front matter and renames Markdown notes."
+  (test-mcpkit--with-temp-denote
+    (let ((path (expand-file-name "20260714T084556==1a--md-note__alpha.md" temp-dir)))
+      (with-temp-file path
+        (insert "---\n"
+                "title:      \"MD Note\"\n"
+                "date:       2026-07-14T08:45:56-04:00\n"
+                "tags:       [\"alpha\"]\n"
+                "identifier: \"20260714T084556\"\n"
+                "signature: \"1a\"\n"
+                "---\n\nBody.\n"))
+      (let* ((res (test-denote-mcp--call "denote_seq_set"
+                                         :file_or_slug "20260714T084556"
+                                         :sequence "2b"))
+             (new-path (plist-get res :path)))
+        (should (equal (plist-get res :sequence) "2b"))
+        (should (string-search "==2b--" (file-name-nondirectory new-path)))
+        (should-not (file-exists-p path))
+        (with-temp-buffer
+          (insert-file-contents new-path)
+          (should (string-prefix-p "---\n" (buffer-string)))
+          (should-not (string-search "#+signature:" (buffer-string)))
+          (should (string-match-p "^signature: \"2b\"$" (buffer-string))))
+        (let* ((cleared (test-denote-mcp--call "denote_seq_set"
+                                               :file_or_slug "20260714T084556"
+                                               :sequence ""))
+               (cleared-path (plist-get cleared :path)))
+          (should-not (string-search "==" (file-name-nondirectory cleared-path)))
+          (with-temp-buffer
+            (insert-file-contents cleared-path)
+            (should (string-prefix-p "---\n" (buffer-string)))
+            (should-not (string-match-p "^#?\\+?signature:" (buffer-string)))
+            (should (string-match-p "^identifier: \"20260714T084556\"$"
+                                    (buffer-string)))))))))
+
+(ert-deftest test-denote-mcp/verify-fix-frontmatter-false-variants ()
+  "`denote_verify' skips front matter sync when fix_frontmatter is nil or :json-false."
+  (test-mcpkit--with-temp-denote
+    (let ((path (expand-file-name "20260714T084556==2a--mismatch__alpha.org" temp-dir)))
+      (with-temp-file path
+        (insert "#+title:      Mismatch\n"
+                "#+date:       [2026-07-14 Tue 08:45]\n"
+                "#+filetags:   :alpha:\n"
+                "#+identifier: 20260714T084556\n"
+                "#+signature:  1a\n\nBody.\n"))
+      (dolist (flag '(nil :json-false))
+        (let ((res (test-denote-mcp--call "denote_verify" :fix_frontmatter flag)))
+          (should (equal (plist-get res :frontmatter_changes) []))
+          (with-temp-buffer
+            (insert-file-contents path)
+            (should (string-match-p "^#\\+signature:  1a$" (buffer-string))))))
+      (let ((res (test-denote-mcp--call "denote_verify")))
+        (should (> (length (plist-get res :frontmatter_changes)) 0))
+        (with-temp-buffer
+          (insert-file-contents path)
+          (should (string-match-p "^#\\+signature:  2a$" (buffer-string))))))))
+
+(ert-deftest test-denote-mcp/seq-tree-titles-nil-is-false ()
+  "`denote_seq_tree' treats explicit :titles nil as false (mcpkit JSON false)."
+  (test-mcpkit--with-temp-denote
+    (test-denote-mcp--note "Pretty Title" :sequence "1")
+    (denote-mcp--notes)
+    (let ((batch-calls 0)
+          (orig (symbol-function 'denote-mcp--run-batch-elisp-async)))
+      (cl-letf (((symbol-function 'denote-mcp--run-batch-elisp-async)
+                 (lambda (code cb &optional input)
+                   (cl-incf batch-calls)
+                   (funcall orig code cb input))))
+        (let ((fast (test-denote-mcp--call "denote_seq_tree" :titles nil)))
+          (should (= batch-calls 0))
+          (should (equal (plist-get (aref (plist-get fast :notes) 0) :title)
+                         "pretty-title")))))))
+
+(ert-deftest test-denote-mcp/arg-bool ()
+  "`denote-mcp--arg-bool' handles absent keys, t, nil, and :json-false."
+  (should (eq t (denote-mcp--arg-bool nil :titles t)))
+  (should-not (denote-mcp--arg-bool nil :titles nil))
+  (should (eq t (denote-mcp--arg-bool '(:titles t) :titles nil)))
+  (should-not (denote-mcp--arg-bool '(:titles nil) :titles t))
+  (should-not (denote-mcp--arg-bool '(:titles :json-false) :titles t)))
+
+(ert-deftest test-denote-mcp/seq-set-markdown-yaml-inserts-signature ()
+  "`denote_seq_set' inserts YAML signature when a Markdown note lacks one."
+  (test-mcpkit--with-temp-denote
+    (let ((path (expand-file-name "20260714T084557--no-sig__alpha.md" temp-dir)))
+      (with-temp-file path
+        (insert "---\n"
+                "title:      \"No Sig\"\n"
+                "date:       2026-07-14T08:45:57-04:00\n"
+                "tags:       [\"alpha\"]\n"
+                "identifier: \"20260714T084557\"\n"
+                "---\n\nBody.\n"))
+      (let* ((res (test-denote-mcp--call "denote_seq_set"
+                                         :file_or_slug "20260714T084557"
+                                         :sequence "3c"))
+             (new-path (plist-get res :path)))
+        (should (string-search "==3c--" (file-name-nondirectory new-path)))
+        (should-not (file-exists-p path))
+        (with-temp-buffer
+          (insert-file-contents new-path)
+          (should (string-prefix-p "---\n" (buffer-string)))
+          (should-not (string-search "#+signature:" (buffer-string)))
+          (should (string-match-p "^signature: \"3c\"$" (buffer-string))))))))
+
+(ert-deftest test-denote-mcp/seq-graft-markdown-yaml ()
+  "`denote_seq_graft' updates and renames YAML Markdown notes alongside Org notes."
+  (test-mcpkit--with-temp-denote
+    (let ((md-path (expand-file-name "20260714T084558==1a--md-graft__alpha.md" temp-dir))
+          (org-path (test-denote-mcp--note "Org Graft" :sequence "1b" :keywords ["alpha"])))
+      (with-temp-file md-path
+        (insert "---\n"
+                "title:      \"MD Graft\"\n"
+                "date:       2026-07-14T08:45:58-04:00\n"
+                "tags:       [\"alpha\"]\n"
+                "identifier: \"20260714T084558\"\n"
+                "signature: \"1a\"\n"
+                "---\n\nBody.\n"))
+      (let* ((org-id (plist-get (test-denote-mcp--call "denote_get_metadata" :file_or_slug org-path) :id))
+             (res (test-denote-mcp--call "denote_seq_graft"
+                                         :pairs `[( :slug "20260714T084558" :new_sequence "4a")
+                                                  ( :slug ,org-id :new_sequence "4b")]))
+             (mods (plist-get res :modified))
+             (md-entry (seq-find (lambda (e) (equal (plist-get e :slug) "20260714T084558")) mods))
+             (md-new (plist-get md-entry :new_path)))
+        (should md-entry)
+        (should (string-search "==4a--" (file-name-nondirectory md-new)))
+        (should-not (file-exists-p md-path))
+        (with-temp-buffer
+          (insert-file-contents md-new)
+          (should (string-prefix-p "---\n" (buffer-string)))
+          (should-not (string-search "#+signature:" (buffer-string)))
+          (should (string-match-p "^signature: \"4a\"$" (buffer-string))))))))
+
 (provide 'test-denote-mcp)
 ;;; test-denote-mcp.el ends here

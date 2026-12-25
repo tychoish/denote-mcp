@@ -454,28 +454,47 @@ filtering out backup, lock, and autosave files."
               :execution_status (if (string-empty-p status) nil status)
               :format ext)))))
 
+(defun denote-mcp--arg-bool (args key default)
+  "Return boolean value of KEY in ARGS, or DEFAULT if KEY is absent.
+Treats both nil (mcpkit JSON false) and `:json-false' as false."
+  (if-let* ((cell (plist-member args key)))
+      (let ((val (cadr cell)))
+        (and val (not (eq val :json-false))))
+    default))
+
 (defun denote-mcp--set-sequence (file seq)
-  "Assign sequence SEQ to FILE by updating #+signature: and renaming via denote.
+  "Assign sequence SEQ to FILE by updating signature front matter and renaming.
+Handles both Org `#+signature:' and Markdown YAML `signature:' front matter.
 If SEQ is nil or empty, removes any existing signature."
   (let ((path (denote-mcp--find-file file)))
     (unless (and path (file-exists-p path))
       (error "File not found: %s" file))
     (denote-mcp-mutating
      (denote-mcp--with-visited path
-       ;; Remove existing signature lines
-       (goto-char (point-min))
-       (while (re-search-forward "^#\\+signature:.*\\n?" nil t)
-         (delete-region (match-beginning 0) (match-end 0)))
-       ;; Insert new signature if non-empty
-       (when (and seq (not (string-empty-p seq)))
+       (if-let* ((bounds (and (equal (file-name-extension path) "md")
+                              (denote-mcp--md-frontmatter-bounds))))
+           (if (and seq (not (string-empty-p seq)))
+               (denote-mcp--md-set "signature" seq bounds)
+             (save-excursion
+               (goto-char (car bounds))
+               (let ((end (copy-marker (cdr bounds))))
+                 (while (re-search-forward "^#?\\+?signature:.*\\n?" end t)
+                   (delete-region (match-beginning 0) (match-end 0)))
+                 (set-marker end nil))))
+         ;; Remove existing Org signature lines
          (goto-char (point-min))
-         (if (re-search-forward "^#\\+identifier:.*$" nil t)
-             (progn (end-of-line) (insert "\n#+signature: " seq))
+         (while (re-search-forward "^#\\+signature:.*\\n?" nil t)
+           (delete-region (match-beginning 0) (match-end 0)))
+         ;; Insert new signature if non-empty
+         (when (and seq (not (string-empty-p seq)))
            (goto-char (point-min))
-           (while (and (not (eobp)) (looking-at "^#\\+"))
-             (forward-line 1))
-           (beginning-of-line)
-           (insert "#+signature: " seq "\n")))
+           (if (re-search-forward "^#\\+identifier:.*$" nil t)
+               (progn (end-of-line) (insert "\n#+signature: " seq))
+             (goto-char (point-min))
+             (while (and (not (eobp)) (looking-at "^#\\+"))
+               (forward-line 1))
+             (beginning-of-line)
+             (insert "#+signature: " seq "\n"))))
        (save-buffer)
        (denote-rename-file-using-front-matter path)
        (buffer-file-name)))))
@@ -1342,7 +1361,7 @@ With KEYWORD-ONLY, ARGS use `set' instead of `new_keywords' and no title."
                                :titles (:type "boolean" :description "Read titles from the files (default true)"))
                   :required [])
   (let ((root (plist-get args :root_sequence))
-        (titles (not (eq :json-false (plist-get args :titles)))))
+        (titles (denote-mcp--arg-bool args :titles t)))
     (denote-mcp--notes-async
      nil
      (lambda (err notes)
@@ -1410,7 +1429,7 @@ With KEYWORD-ONLY, ARGS use `set' instead of `new_keywords' and no title."
                   :properties (:quiet (:type "boolean" :description "If true, skip full sequence list")
                                :fix_frontmatter (:type "boolean" :description "Sync frontmatter to file names (default true)"))
                   :required [])
-  (let* ((changes (unless (eq :json-false (plist-get args :fix_frontmatter))
+  (let* ((changes (when (denote-mcp--arg-bool args :fix_frontmatter t)
                     (denote-mcp--sync-frontmatter)))
          (seqs (sort (denote-mcp--sequences) #'string<))
          (known (let ((h (make-hash-table :test #'equal)))
