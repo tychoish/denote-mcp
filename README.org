@@ -39,8 +39,8 @@ Instead of invoking shell-heavy =emacsclient --eval= subshells with brittle quot
 - ~denote_seq_set~: Assign sequence signature to a note and rename file.
 - ~denote_seq_graft~: Batch reassign sequences ordered in reverse depth to prevent slot collisions.
 - ~denote_seq_reparent~: Reparent a note or subtree under a new parent note.
-- ~denote_seq_tree~: Return tree representation of notes organized by sequence hierarchy (~titles=false~ skips reading titles).
-- ~denote_suggest_parent~: Rank existing sequence nodes as parents for a new note by tag overlap (own tags plus half-weighted descendant tags); each result carries a ready ~next_sequence~.
+- ~denote_seq_tree~: Return notes organized by sequence hierarchy at token boundaries (~max_depth~ limits depth, ~format="outline"~ emits compact indented lines with ~[direct/total]~ counts, ~titles=false~ skips reading titles).
+- ~denote_suggest_parent~: Rank sequence nodes as parents using combined IDF-weighted tag and title/slug scoring (own matches plus 0.5x descendants); compact by default (~verbose=true~ adds ~path~ and ~sample_children~), supports ~root_sequence~ scoping, and carries ~match_reasons~ and ~next_sequence~.
 - ~denote_verify~: Audit sequence continuity, check for missing parents, and verify frontmatter sync (~fix_frontmatter=false~ makes it read-only).
 
 ** Linking & Org Integration

@@ -735,10 +735,41 @@ Returns (ERR . RESULT)."
         (should (string-match-p "^#\\+signature: +1a$" (buffer-string))))
       (should (= 0 (plist-get (test-denote-mcp--call "denote_sync_frontmatter") :changes_count))))))
 
-;;; Parent suggestion
+;;; Parent suggestion & sequence outline
+
+(ert-deftest test-denote-mcp/seq-tokens-and-boundary ()
+  "Token helpers split cleanly, sort naturally, and count subtrees accurately."
+  (let ((denote-sequence-scheme 'alphanumeric))
+    (should (equal (denote-mcp--seq-tokens "7a1") '("7" "a" "1")))
+    (should (equal (denote-mcp--seq-tokens "7a10") '("7" "a" "10")))
+    (should-not (denote-mcp--seq-tokens ""))
+    (should (denote-mcp--seq-descendant-p "7a1" "7a1a"))
+    (should-not (denote-mcp--seq-descendant-p "7a1" "7a10"))
+    (should-not (denote-mcp--seq-descendant-p "7a1" "7a1"))
+    (should (denote-mcp--seq-descendant-p "7a1" "7a1" t))
+    (let* ((seqs '("7a10" "7a2" "7a1a" "7a1" "7"))
+           (sorted (sort (copy-sequence seqs)
+                         (lambda (a b)
+                           (denote-mcp--seq-tokens<
+                            (denote-mcp--seq-tokens a)
+                            (denote-mcp--seq-tokens b))))))
+      (should (equal sorted '("7" "7a1" "7a1a" "7a2" "7a10"))))
+    ;; Subtree counts handle multi-digit siblings, missing gaps, and duplicate seqs.
+    (let* ((entries (mapcar (lambda (s)
+                              (cons (denote-mcp--note-create :seq s)
+                                    (denote-mcp--seq-tokens s)))
+                            '("7" "7a" "7a1" "7a1" "7a1b1" "7a2" "7a10")))
+           (counts (denote-mcp--subtree-counts entries)))
+      (should (equal (aref counts 0) '(1 . 6)))
+      (should (equal (aref counts 1) '(4 . 5)))
+      (should (equal (aref counts 2) '(1 . 1)))
+      (should (equal (aref counts 3) '(1 . 1)))
+      (should (equal (aref counts 4) '(0 . 0)))
+      (should (equal (aref counts 5) '(0 . 0)))
+      (should (equal (aref counts 6) '(0 . 0))))))
 
 (ert-deftest test-denote-mcp/suggest-parent-ranks-and-proposes-next ()
-  "`denote_suggest_parent' ranks nodes by tag overlap and proposes a child slot."
+  "`denote_suggest_parent' ranks nodes by IDF, compact by default, verbose opt-in."
   (test-mcpkit--with-temp-denote
     (let ((denote-sequence-scheme 'alphanumeric))
       (test-denote-mcp--note "Topic root" :keywords ["casap" "plan"] :sequence "1")
@@ -747,19 +778,42 @@ Returns (ERR . RESULT)."
       (let* ((res (test-denote-mcp--call "denote_suggest_parent" :tags ["casap" "plan"] :top_n 3))
              (top (car res)))
         (should (equal (plist-get top :sequence) "1"))
+        (should (plist-get top :id))
+        (should (> (plist-get top :score) 0))
         (should (= 1 (plist-get top :child_count)))
         (should (equal (plist-get top :next_sequence) "1b"))
-        (should (equal ["Topic child"] (plist-get top :sample_children)))
-        (should-not (seq-find (lambda (r) (equal (plist-get r :sequence) "2")) res))))))
+        (should (vectorp (plist-get top :match_reasons)))
+        (should-not (plist-member top :path))
+        (should-not (plist-member top :sample_children))
+        (should-not (seq-find (lambda (r) (equal (plist-get r :sequence) "2")) res)))
+      (let* ((vres (test-denote-mcp--call "denote_suggest_parent"
+                                          :tags ["casap" "plan"] :top_n 3 :verbose t))
+             (vtop (car vres)))
+        (should (stringp (plist-get vtop :path)))
+        (should (equal ["Topic child"] (plist-get vtop :sample_children)))))))
 
-(ert-deftest test-denote-mcp/suggest-parent-title-fallback ()
-  "`denote_suggest_parent' falls back to title word overlap when tag overlap is zero."
+(ert-deftest test-denote-mcp/suggest-parent-token-boundary ()
+  "`denote_suggest_parent' never merges 7a10 descendants into 7a1."
+  (test-mcpkit--with-temp-denote
+    (let ((denote-sequence-scheme 'alphanumeric))
+      (test-denote-mcp--note "Emacs Configuration" :keywords ["emacs"] :sequence "7a1")
+      (test-denote-mcp--note "Keybinding Setup" :keywords ["emacs"] :sequence "7a1a")
+      (test-denote-mcp--note "Denote Tooling" :keywords ["denote"] :sequence "7a10")
+      (test-denote-mcp--note "Denote Dash" :keywords ["denote"] :sequence "7a10a")
+      (let* ((res (test-denote-mcp--call "denote_suggest_parent"
+                                         :tags ["emacs"] :title "Configuration" :verbose t))
+             (n7a1 (seq-find (lambda (r) (equal (plist-get r :sequence) "7a1")) res)))
+        (should n7a1)
+        (should (= 1 (plist-get n7a1 :child_count)))
+        (should (equal ["Keybinding Setup"] (plist-get n7a1 :sample_children)))))))
+
+(ert-deftest test-denote-mcp/suggest-parent-title-scoring ()
+  "`denote_suggest_parent' always scores title/slug words with IDF alongside tags."
   (test-mcpkit--with-temp-denote
     (let ((denote-sequence-scheme 'alphanumeric))
       (test-denote-mcp--note "Service Architecture 2.0" :keywords ["architecture"] :sequence "1")
       (test-denote-mcp--note "Data Ingestion Pipeline" :keywords ["pipeline"] :sequence "1a")
       (test-denote-mcp--note "Knitting Sweaters" :keywords ["knitting"] :sequence "2")
-      ;; Query with tags that match nothing, but title matches "Architecture" and child "Ingestion"
       (let* ((res (test-denote-mcp--call "denote_suggest_parent"
                                          :tags ["unrelated" "tag"]
                                          :title "Service Ingestion Design"
@@ -767,38 +821,285 @@ Returns (ERR . RESULT)."
              (top (car res)))
         (should top)
         (should (equal (plist-get top :sequence) "1"))
-        (should (equal (plist-get top :fallback) t))
-        ;; Overlap is 1.0 (own title "service") + 0.5 (child title "ingestion") = 1.5
-        (should (= (plist-get top :overlap) 1.5))
+        (should (> (plist-get top :score) 0))
+        (should (seq-contains-p (append (plist-get top :match_reasons) nil) "service" #'equal))
         (should (equal (plist-get top :next_sequence) "1b"))
-        ;; No match for "Knitting Sweaters"
         (should-not (seq-find (lambda (r) (equal (plist-get r :sequence) "2")) res))))))
 
-(ert-deftest test-denote-mcp/suggest-parent-tag-match-beats-title ()
-  "`denote_suggest_parent' never activates title fallback when tag overlap is positive."
+(ert-deftest test-denote-mcp/suggest-parent-combined-tag-and-title ()
+  "`denote_suggest_parent' scores distinctive title words even when tags overlap."
   (test-mcpkit--with-temp-denote
     (let ((denote-sequence-scheme 'alphanumeric))
       (test-denote-mcp--note "Machine Learning Models" :keywords ["ai" "model"] :sequence "1")
       (test-denote-mcp--note "Distributed Architecture" :keywords ["infra"] :sequence "2")
-      ;; Query matches Node 1 by tag, but title contains words from Node 2 ("Distributed Architecture")
       (let* ((res (test-denote-mcp--call "denote_suggest_parent"
                                          :tags ["ai"]
                                          :title "Distributed Architecture Survey"
                                          :top_n 3))
              (top (car res)))
         (should top)
-        ;; Node 1 must win because of tag overlap; fallback was NOT triggered
-        (should (equal (plist-get top :sequence) "1"))
-        (should (equal (plist-get top :fallback) :json-false))
-        (should-not (seq-find (lambda (r) (equal (plist-get r :sequence) "2")) res))))))
+        ;; Two distinctive title words outweigh one tag match.
+        (should (equal (plist-get top :sequence) "2"))
+        (should (seq-find (lambda (r) (equal (plist-get r :sequence) "1")) res))))))
+
+(ert-deftest test-denote-mcp/suggest-parent-idf-generic-tags ()
+  "`denote_suggest_parent' downweights boilerplate tags so titles pick the parent."
+  (test-mcpkit--with-temp-denote
+    (let ((denote-sequence-scheme 'alphanumeric))
+      ;; Generic catch-all roots sharing agent/plan/emacs.
+      (test-denote-mcp--note "Catchall Alpha" :keywords ["agent" "plan"] :sequence "7b")
+      (test-denote-mcp--note "Catchall Beta" :keywords ["agent" "plan"] :sequence "7c")
+      (test-denote-mcp--note "Emacs Config" :keywords ["agent" "emacs" "plan"] :sequence "7a1")
+      ;; Domain containers for the 4 live regression queries.
+      (test-denote-mcp--note "orgx extensions" :keywords ["agent" "emacs"] :sequence "7a17a")
+      (test-denote-mcp--note "orgx capture shell" :keywords ["agent" "plan"] :sequence "7a17a5a")
+      (test-denote-mcp--note "Odem Plans" :keywords ["agent" "plan"] :sequence "7e")
+      (test-denote-mcp--note "singing calendar rules" :keywords ["agent" "plan"] :sequence "7e2")
+      (test-denote-mcp--note "ci cache" :keywords ["agent" "plan"] :sequence "7b6c")
+      (test-denote-mcp--note "ci cache pruner" :keywords ["agent" "plan"] :sequence "7b6c1")
+      (test-denote-mcp--note "tychoish fun" :keywords ["agent" "plan"] :sequence "7f")
+      (test-denote-mcp--note "fun confl" :keywords ["agent" "plan"] :sequence "7f4")
+      (test-denote-mcp--note "confl subcommand env" :keywords ["agent" "plan"] :sequence "7f4d")
+      (dolist (case '((("agent" "plan") "Orgx Capture Web" ("7a17a" "7a17a5a"))
+                      (("agent" "plan") "Odem singing calendar sync" ("7e" "7e2"))
+                      (("agent" "plan") "CI cache eviction policy" ("7b6c" "7b6c1"))
+                      (("agent" "emacs" "plan") "confl subcommand flag validation" ("7f" "7f4" "7f4d"))))
+        (let* ((res (test-denote-mcp--call "denote_suggest_parent"
+                                           :tags (vconcat (nth 0 case))
+                                           :title (nth 1 case)
+                                           :top_n 3))
+               (seqs (mapcar (lambda (r) (plist-get r :sequence)) res)))
+          (should (cl-intersection seqs (nth 2 case) :test #'equal)))))))
+
+(ert-deftest test-denote-mcp/suggest-parent-scoped-root-idf ()
+  "`denote_suggest_parent' scopes candidates and IDF to root_sequence."
+  (test-mcpkit--with-temp-denote
+    (let ((denote-sequence-scheme 'alphanumeric))
+      (test-denote-mcp--note "Casap Root" :keywords ["casap" "plan"] :sequence "7b")
+      (test-denote-mcp--note "Parity Drift Audit" :keywords ["casap" "plan"] :sequence "7b8")
+      (test-denote-mcp--note "Other Casap" :keywords ["casap" "plan"] :sequence "7b2")
+      (test-denote-mcp--note "Parity Outside" :keywords ["casap" "plan"] :sequence "7c1")
+      (let* ((res (test-denote-mcp--call "denote_suggest_parent"
+                                         :tags ["casap" "plan"]
+                                         :title "parity drift"
+                                         :root_sequence "7b"
+                                         :top_n 3))
+             (seqs (mapcar (lambda (r) (plist-get r :sequence)) res)))
+        (should (equal (car seqs) "7b8"))
+        (should-not (member "7c1" seqs))))))
+
+(ert-deftest test-denote-mcp/suggest-parent-includes-markdown ()
+  "`denote_suggest_parent' indexes Markdown notes and ignores YAML frontmatter size."
+  (test-mcpkit--with-temp-denote
+    (let ((denote-sequence-scheme 'alphanumeric)
+          (md (expand-file-name "20260714T084556==1--widget-hub__widgets.md" temp-dir))
+          (md-long (expand-file-name "20260714T084557==2--widget-essay__widgets.md" temp-dir)))
+      (with-temp-file md
+        (insert "---\ntitle: \"Widget Hub\"\ntags: [\"widgets\"]\n"
+                "identifier: \"20260714T084556\"\nsignature: \"1\"\n"
+                "note: \"" (make-string 700 ?x) "\"\n---\n\nShort.\n"))
+      (with-temp-file md-long
+        (insert "---\ntitle: \"Widget Essay\"\ntags: [\"widgets\"]\n"
+                "identifier: \"20260714T084557\"\nsignature: \"2\"\n---\n\n"
+                (make-string 700 ?y) "\n"))
+      (test-denote-mcp--note "Sub" :keywords ["gadgets"] :sequence "1a")
+      (test-denote-mcp--note "Sub2" :keywords ["gadgets"] :sequence "2a")
+      (let* ((res (test-denote-mcp--call "denote_suggest_parent"
+                                         :tags ["widgets" "gadgets"] :top_n 5))
+             (n1 (seq-find (lambda (r) (equal (plist-get r :sequence) "1")) res))
+             (n2 (seq-find (lambda (r) (equal (plist-get r :sequence) "2")) res)))
+        (should n1)
+        (should (eq t (plist-get n1 :category)))
+        (should (= 1 (plist-get n1 :child_count)))
+        (should n2)
+        (should (eq :json-false (plist-get n2 :category)))))))
+
+(ert-deftest test-denote-mcp/suggest-parent-edge-cases ()
+  "Cover title-only, stop words, Org category, N=1, duplicates, mixed schemes, numeric, and top_n."
+  ;; Title-only call, stop-word filtering, mixed-case tags, Org category threshold, and top_n=1.
+  (test-mcpkit--with-temp-denote
+    (let ((denote-sequence-scheme 'alphanumeric))
+      (test-denote-mcp--note "CI Cache Hub" :keywords ["devops"] :sequence "1")
+      (test-denote-mcp--note "CI Long Essay" :keywords ["devops"] :sequence "2"
+                             :content (make-string 700 ?a))
+      (test-denote-mcp--note "Sub" :keywords ["devops"] :sequence "1a")
+      (test-denote-mcp--note "Sub2" :keywords ["devops"] :sequence "2a")
+      (let ((res (test-denote-mcp--call "denote_suggest_parent"
+                                        :title "the CI-Cache and Policy?"
+                                        :top_n 1)))
+        (should (= 1 (length res)))
+        (should (equal (plist-get (car res) :sequence) "1"))
+        (should (eq t (plist-get (car res) :category)))
+        (should-not (member "the" (append (plist-get (car res) :match_reasons) nil)))
+        (should-not (member "and" (append (plist-get (car res) :match_reasons) nil))))
+      (let ((res (test-denote-mcp--call "denote_suggest_parent" :tags ["DevOps" ""])))
+        (should (eq :json-false
+                    (plist-get (seq-find (lambda (r) (equal (plist-get r :sequence) "2")) res)
+                               :category))))
+      ;; Single-char titles return nil; invalid top_n errors.
+      (should-not (test-denote-mcp--call "denote_suggest_parent" :tags [""] :title "a I"))
+      (let ((tool (gethash "denote_suggest_parent" (mcpkit-service-tools denote-mcp-service))))
+        (should (car (test-denote-mcp--await tool '(:tags ["devops"] :top_n 0))))
+        (should (car (test-denote-mcp--await tool '(:tags ["devops"] :top_n "bad")))))))
+  ;; Single-note corpus (N = 1) still returns a match.
+  (test-mcpkit--with-temp-denote
+    (let ((denote-sequence-scheme 'alphanumeric))
+      (test-denote-mcp--note "Solo Note" :keywords ["solo"] :sequence "1")
+      (let ((res (test-denote-mcp--call "denote_suggest_parent" :tags ["solo"])))
+        (should (= 1 (length res)))
+        (should (> (plist-get (car res) :score) 0)))))
+  ;; Duplicate sequences share descendant attribution and compute child next_sequence.
+  (test-mcpkit--with-temp-denote
+    (let ((denote-sequence-scheme 'alphanumeric))
+      (test-denote-mcp--note "Dup One" :keywords ["alpha"] :sequence "1a")
+      (test-denote-mcp--note "Dup Two" :keywords ["alpha"] :sequence "1a")
+      (let ((res (test-denote-mcp--call "denote_suggest_parent" :tags ["alpha"])))
+        (should (= 2 (length res)))
+        (should (= 0 (plist-get (car res) :child_count)))
+        (should (equal "1a1" (plist-get (car res) :next_sequence))))
+      (test-denote-mcp--note "Dup Child" :keywords ["beta"] :sequence "1a1")
+      (let ((res (test-denote-mcp--call "denote_suggest_parent" :tags ["alpha"])))
+        (should (= 2 (length res)))
+        (should (= 1 (plist-get (nth 0 res) :child_count)))
+        (should (= 1 (plist-get (nth 1 res) :child_count)))
+        (should (equal "1a2" (plist-get (nth 0 res) :next_sequence))))))
+  ;; Mixed-scheme files do not crash; numeric scheme respects = boundaries.
+  (test-mcpkit--with-temp-denote
+    (let ((denote-sequence-scheme 'alphanumeric))
+      (test-denote-mcp--note "Alpha Note" :keywords ["mix"] :sequence "1a")
+      (with-temp-file (expand-file-name "20260714T084559==1=2--num-note__mix.org" temp-dir)
+        (insert "#+title: Num Note\n#+identifier: 20260714T084559\n#+signature: 1=2\n"))
+      (let* ((res (test-denote-mcp--call "denote_suggest_parent" :tags ["mix"]))
+             (num (seq-find (lambda (r) (equal (plist-get r :sequence) "1=2")) res)))
+        (should (= 2 (length res)))
+        (should num)
+        (should (equal "1=2=1" (plist-get num :next_sequence))))))
+  (test-mcpkit--with-temp-denote
+    (let ((denote-sequence-scheme 'numeric))
+      (test-denote-mcp--note "Topic" :keywords ["num"] :sequence "1=2")
+      (test-denote-mcp--note "Sub" :keywords ["num"] :sequence "1=2=1")
+      (test-denote-mcp--note "Sibling" :keywords ["other"] :sequence "1=20")
+      (let ((res (test-denote-mcp--call "denote_suggest_parent"
+                                        :tags ["num"] :root_sequence "1=2")))
+        (should (equal (plist-get (car res) :sequence) "1=2"))
+        (should (= 1 (plist-get (car res) :child_count)))))))
+
+(ert-deftest test-denote-mcp/suggest-parent-deepest-tie-break ()
+  "`denote_suggest_parent' prefers the deeper sequence and natural token order on ties."
+  (test-mcpkit--with-temp-denote
+    (let ((denote-sequence-scheme 'alphanumeric))
+      (test-denote-mcp--note "Alpha" :keywords ["misc"] :sequence "1")
+      (test-denote-mcp--note "Beta" :keywords ["misc"] :sequence "1a")
+      (test-denote-mcp--note "Gamma" :keywords ["misc"] :sequence "1a1")
+      (let* ((res (test-denote-mcp--call "denote_suggest_parent" :tags ["rare"] :title "beta" :top_n 3)))
+        (should (equal (plist-get (car res) :sequence) "1a")))
+      ;; Identical scores on 1a (depth 3) vs 1 (depth 1) favor deeper 1a.
+      (test-denote-mcp--note "Delta" :keywords ["zebra"] :sequence "2")
+      (test-denote-mcp--note "Epsilon" :keywords ["zebra"] :sequence "3a")
+      (let ((res (test-denote-mcp--call "denote_suggest_parent" :tags ["zebra"] :top_n 3)))
+        (should (equal (plist-get (car res) :sequence) "3a")))))
+  ;; Identical score, depth, and child count prefer natural order "2" over "10".
+  (test-mcpkit--with-temp-denote
+    (let ((denote-sequence-scheme 'alphanumeric))
+      (test-denote-mcp--note "Ten" :keywords ["yak"] :sequence "10")
+      (test-denote-mcp--note "Two Root" :keywords ["yak"] :sequence "2")
+      (let ((res (test-denote-mcp--call "denote_suggest_parent" :tags ["yak"] :top_n 5)))
+        (should (equal (mapcar (lambda (r) (plist-get r :sequence)) res) '("2" "10")))))))
 
 (ert-deftest test-denote-mcp/suggest-parent-zero-overlap-returns-nil ()
   "`denote_suggest_parent' returns nil when neither tags nor title match."
   (test-mcpkit--with-temp-denote
     (let ((denote-sequence-scheme 'alphanumeric))
       (test-denote-mcp--note "Knitting Sweaters" :keywords ["knitting"] :sequence "1")
+      (should-not (test-denote-mcp--call "denote_suggest_parent" :tags []))
       (should-not (test-denote-mcp--call "denote_suggest_parent" :tags ["casap"]))
-      (should-not (test-denote-mcp--call "denote_suggest_parent" :tags ["casap"] :title "Completely Unrelated")))))
+      (should-not (test-denote-mcp--call "denote_suggest_parent" :tags ["casap"] :title "Completely Unrelated"))
+      (should-not (test-denote-mcp--call "denote_suggest_parent" :tags ["knitting"] :root_sequence "9")))))
+
+(ert-deftest test-denote-mcp/seq-tree-outline-and-max-depth ()
+  "`denote_seq_tree' enforces token boundaries, max_depth, and compact outline format."
+  (test-mcpkit--with-temp-denote
+    (let ((denote-sequence-scheme 'alphanumeric)
+          (md (expand-file-name "20260714T084558==7b--md-branch__meta.md" temp-dir)))
+      (test-denote-mcp--note "Agentic Texts" :sequence "7")
+      (test-denote-mcp--note "Emacs Lisp" :sequence "7a")
+      (test-denote-mcp--note "Emacs Config" :sequence "7a1")
+      (test-denote-mcp--note "Keybinds" :sequence "7a1a")
+      (test-denote-mcp--note "Denote Tooling" :sequence "7a10")
+      (test-denote-mcp--note "Denote Dash" :sequence "7a10a")
+      (with-temp-file md
+        (insert "---\ntitle: \"MD Branch\"\nidentifier: \"20260714T084558\"\nsignature: \"7b\"\n---\n"))
+      ;; Token boundary excludes 7a10* from root_sequence=7a1.
+      (let* ((sub (test-denote-mcp--call "denote_seq_tree"
+                                         :root_sequence "7a1" :format "outline"))
+             (outline (plist-get sub :outline)))
+        (should (equal (plist-get sub :format) "outline"))
+        (should (= (plist-get sub :count) 2))
+        (should (= (plist-get sub :total) 2))
+        (should (equal outline "7a1 [1/1] Emacs Config\n  7a1a Keybinds")))
+      ;; Top-level max_depth=1 without root_sequence shows roots with full counts.
+      (let* ((top (test-denote-mcp--call "denote_seq_tree" :max_depth 1 :format "outline")))
+        (should (= (plist-get top :count) 1))
+        (should (= (plist-get top :total) 7))
+        (should (equal (plist-get top :outline) "7 [2/6] Agentic Texts")))
+      ;; format=json also honors max_depth and root_sequence.
+      (let ((json-d2 (test-denote-mcp--call "denote_seq_tree" :root_sequence "7" :max_depth 2)))
+        (should (= (plist-get json-d2 :count) 3))
+        (should (equal (mapcar (lambda (r) (plist-get r :sequence))
+                               (append (plist-get json-d2 :notes) nil))
+                       '("7" "7a" "7b"))))
+      ;; titles=false works with outline format and skips title subprocess.
+      (let ((fast (test-denote-mcp--call "denote_seq_tree"
+                                         :root_sequence "7" :max_depth 2
+                                         :titles :json-false :format "outline")))
+        (should (equal (plist-get fast :outline)
+                       "7 [2/6] agentic-texts\n  7a [2/4] emacs-lisp\n  7b md-branch")))
+      ;; max_depth=2 under root 7 reads titles only for shown nodes (including .md).
+      (let ((batch-calls 0)
+            (seen-inputs nil)
+            (orig (symbol-function 'denote-mcp--run-batch-elisp-async)))
+        (denote-mcp--notes)
+        (cl-letf (((symbol-function 'denote-mcp--run-batch-elisp-async)
+                   (lambda (code cb &optional input)
+                     (cl-incf batch-calls)
+                     (setq seen-inputs input)
+                     (funcall orig code cb input))))
+          (let* ((res (test-denote-mcp--call "denote_seq_tree"
+                                             :root_sequence "7"
+                                             :max_depth 2
+                                             :format "outline"))
+                 (outline (plist-get res :outline)))
+            (should (= batch-calls 1))
+            (should (= (length seen-inputs) 3))
+            (should (= (plist-get res :count) 3))
+            (should (= (plist-get res :total) 7))
+            (should (equal outline "7 [2/6] Agentic Texts\n  7a [2/4] Emacs Lisp\n  7b MD Branch")))))
+      ;; Unknown or invalid root and invalid parameters behave safely.
+      (dolist (bad-root '("9" "!!!"))
+        (let ((empty (test-denote-mcp--call "denote_seq_tree"
+                                            :root_sequence bad-root :format "outline")))
+          (should (= (plist-get empty :count) 0))
+          (should (equal (plist-get empty :outline) ""))))
+      (let ((tree-tool (gethash "denote_seq_tree" (mcpkit-service-tools denote-mcp-service))))
+        (should (car (test-denote-mcp--await tree-tool '(:max_depth 0))))
+        (should (car (test-denote-mcp--await tree-tool '(:format "xml")))))))
+  ;; Missing intermediate/root note with children and numeric ordering.
+  (test-mcpkit--with-temp-denote
+    (let ((denote-sequence-scheme 'alphanumeric))
+      (test-denote-mcp--note "Only Child" :sequence "7a")
+      (let ((res (test-denote-mcp--call "denote_seq_tree"
+                                        :root_sequence "7" :max_depth 2 :format "outline")))
+        (should (= (plist-get res :count) 1))
+        (should (equal (plist-get res :outline) "  7a Only Child")))))
+  (test-mcpkit--with-temp-denote
+    (let ((denote-sequence-scheme 'numeric))
+      (test-denote-mcp--note "Root One" :sequence "1")
+      (test-denote-mcp--note "Twenty" :sequence "1=20")
+      (test-denote-mcp--note "Two" :sequence "1=2")
+      (test-denote-mcp--note "Ten" :sequence "1=10")
+      (let ((res (test-denote-mcp--call "denote_seq_tree" :format "outline")))
+        (should (equal (plist-get res :outline)
+                       "1 [3/3] Root One\n  1=2 Two\n  1=10 Ten\n  1=20 Twenty"))))))
 
 ;;; Redate across the enclosing repository
 

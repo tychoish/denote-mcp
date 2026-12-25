@@ -24,6 +24,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'seq)
+(require 'map)
 (require 'org)
 (require 'mcpkit)
 (require 'mcpkit-org)
@@ -389,6 +390,114 @@ Components are split by `denote-sequence-split', so multi-digit parts such as
   (when-let* ((parts (ignore-errors (denote-sequence-split seq)))
               ((> (length parts) 1)))
     (denote-sequence-join (butlast parts) denote-sequence-scheme)))
+
+(defun denote-mcp--seq-tokens (seq)
+  "Return SEQ split into sequence component tokens, or nil if invalid."
+  (when (and (stringp seq) (not (string-empty-p seq)))
+    (denote-mcp--with-scheme
+      (ignore-errors (denote-sequence-split seq)))))
+
+(defun denote-mcp--validate-positive-int (value name)
+  "Signal an error unless VALUE is nil or a positive integer.
+NAME is the parameter name used in the error message."
+  (when value
+    (unless (and (integerp value) (> value 0))
+      (error "Parameter %s must be a positive integer" name))))
+
+(defun denote-mcp--seq-tokens-prefix-p (prefix tokens &optional strict)
+  "Return non-nil if token list PREFIX is a prefix of TOKENS.
+When STRICT is non-nil, require PREFIX to be strictly shorter than TOKENS."
+  (and prefix tokens
+       (if strict
+           (< (length prefix) (length tokens))
+         (<= (length prefix) (length tokens)))
+       (let ((p prefix)
+             (tk tokens)
+             (match t))
+         (while (and match p)
+           (unless (equal (car p) (car tk))
+             (setq match nil))
+           (setq p (cdr p)
+                 tk (cdr tk)))
+         match)))
+
+(defun denote-mcp--seq-descendant-p (parent child &optional inclusive)
+  "Return non-nil if CHILD descends from PARENT at token boundaries.
+PARENT and CHILD may be sequence strings or pre-split token lists.
+When INCLUSIVE is non-nil, equal token lists also match."
+  (let ((ptok (if (listp parent) parent (denote-mcp--seq-tokens parent)))
+        (ctok (if (listp child) child (denote-mcp--seq-tokens child))))
+    (denote-mcp--seq-tokens-prefix-p ptok ctok (not inclusive))))
+
+(defun denote-mcp--seq-tokens< (a b)
+  "Compare sequence token lists A and B in natural hierarchy order.
+Numeric tokens compare numerically so \"1\" < \"2\" < \"10\"; shorter
+alphabetic tokens precede longer ones so \"z\" < \"aa\"."
+  (while (and a b (equal (car a) (car b)))
+    (setq a (cdr a)
+          b (cdr b)))
+  (cond
+   ((null a) (not (null b)))
+   ((null b) nil)
+   ((and (string-match-p "\\`[0-9]+\\'" (car a))
+         (string-match-p "\\`[0-9]+\\'" (car b)))
+    (< (string-to-number (car a)) (string-to-number (car b))))
+   ((/= (length (car a)) (length (car b)))
+    (< (length (car a)) (length (car b))))
+   (t (string< (car a) (car b)))))
+
+(defun denote-mcp--seq-entries (notes &optional root-sequence)
+  "Return (NOTE . TOKENS) entries from NOTES sorted in hierarchy order.
+Includes only .org and .md notes with valid sequences.  When
+ROOT-SEQUENCE is non-empty, keeps only it and its token-boundary
+descendants.  Returns nil if ROOT-SEQUENCE is non-empty and invalid."
+  (let* ((has-root (and (stringp root-sequence)
+                        (not (string-empty-p root-sequence))))
+         (root-toks (when has-root (denote-mcp--seq-tokens root-sequence))))
+    (when (or (not has-root) root-toks)
+      (let (entries)
+        (dolist (n notes)
+          (when-let* (((member (denote-mcp--note-ext n) '("org" "md")))
+                      (toks (denote-mcp--seq-tokens (denote-mcp--note-seq n)))
+                      ((or (not root-toks)
+                           (denote-mcp--seq-tokens-prefix-p root-toks toks nil))))
+            (push (cons n toks) entries)))
+        (sort entries (lambda (a b)
+                        (denote-mcp--seq-tokens< (cdr a) (cdr b))))))))
+
+(defun denote-mcp--subtree-counts (entries)
+  "Return a vector of (DIRECT . TOTAL) counts for sorted ENTRIES.
+ENTRIES is a list or vector of (NOTE . TOKENS) sorted by
+`denote-mcp--seq-tokens<'.  Duplicate token lists share counts."
+  (let* ((vec (if (vectorp entries) entries (vconcat entries)))
+         (n (length vec))
+         (counts (make-vector n nil))
+         (stack nil))
+    (dotimes (i n)
+      (let ((toks (cdr (aref vec i))))
+        (while (and stack
+                    (not (denote-mcp--seq-tokens-prefix-p
+                          (cadr (car stack)) toks nil)))
+          (pcase-let ((`(,indices ,_ ,pdir ,ptot) (pop stack)))
+            (dolist (pidx indices)
+              (aset counts pidx (cons pdir ptot)))
+            (when stack
+              (cl-incf (nth 3 (car stack)) (+ (length indices) ptot)))))
+        (if (and stack (equal (cadr (car stack)) toks))
+            (progn
+              (push i (car (car stack)))
+              (when (cdr stack)
+                (cl-incf (nth 2 (cadr stack)))))
+          (when stack
+            (cl-incf (nth 2 (car stack))))
+          (push (list (list i) toks 0 0) stack))))
+    (while stack
+      (pcase-let ((`(,indices ,_ ,pdir ,ptot) (pop stack)))
+        (dolist (pidx indices)
+          (aset counts pidx (cons pdir ptot)))
+        (when stack
+          (cl-incf (nth 3 (car stack)) (+ (length indices) ptot)))))
+    counts))
 
 (defun denote-mcp--find-file (file-or-slug)
   "Resolve FILE-OR-SLUG to an absolute file path in denote directory.
@@ -1353,39 +1462,84 @@ With KEYWORD-ONLY, ARGS use `set' instead of `new_keywords' and no title."
                :parent_sequence parent-seq))))))
 
 ;; 15. denote_seq_tree
+(defun denote-mcp--format-seq-tree (shown title-list fmt total-count base-depth)
+  "Format SHOWN entries with TITLE-LIST according to FMT.
+SHOWN is a list of (NOTE TOKENS DIRECT TOTAL).  TOTAL-COUNT is the full
+filtered count and BASE-DEPTH is the depth offset for relative depth."
+  (if (equal fmt "outline")
+      (let ((lines (cl-mapcar
+                    (lambda (item title)
+                      (pcase-let* ((`(,n ,toks ,direct ,total) item)
+                                   (rel-depth (- (length toks) base-depth))
+                                   (indent (make-string
+                                            (* 2 (max 0 (1- rel-depth))) ?\s)))
+                        (if (> total 0)
+                            (format "%s%s [%d/%d] %s"
+                                    indent (denote-mcp--note-seq n)
+                                    direct total title)
+                          (format "%s%s %s"
+                                  indent (denote-mcp--note-seq n) title))))
+                    shown title-list)))
+        (list :format "outline"
+              :count (length lines)
+              :total total-count
+              :outline (mapconcat #'identity lines "\n")))
+    (let ((rows (cl-mapcar
+                 (lambda (item title)
+                   (let ((n (car item)))
+                     (list :sequence (denote-mcp--note-seq n)
+                           :id (denote-mcp--note-id n)
+                           :title title
+                           :path (denote-mcp--note-path n))))
+                 shown title-list)))
+      (list :count (length rows) :notes (vconcat rows)))))
+
 (mcpkit-register-tool 'denote_seq_tree 'denote
   :async t
-  :description "List all notes organized in Folgezettel sequence hierarchy. Set titles=false to skip reading titles from the files (faster)."
+  :description "List notes in Folgezettel sequence hierarchy. Filters at token boundaries (so 7a1 excludes 7a10). Set max_depth to limit depth relative to root_sequence (1 = root only, 2 = root + direct children). Set format=\"outline\" for compact indented lines with [direct/total] counts. Set titles=false to skip reading titles from files."
   :input-schema '(:type "object"
-                  :properties (:root_sequence (:type "string" :description "Optional root sequence prefix")
-                               :titles (:type "boolean" :description "Read titles from the files (default true)"))
+                  :properties (:root_sequence (:type "string" :description "Optional root sequence (token-boundary match)")
+                               :titles (:type "boolean" :description "Read titles from the files (default true)")
+                               :max_depth (:type "integer" :description "Optional max depth (1 = root/top level)")
+                               :format (:type "string" :enum ["json" "outline"] :description "Output format: json (default) or compact outline"))
                   :required [])
   (let ((root (plist-get args :root_sequence))
-        (titles (denote-mcp--arg-bool args :titles t)))
+        (titles (denote-mcp--arg-bool args :titles t))
+        (max-depth (plist-get args :max_depth))
+        (fmt (or (plist-get args :format) "json")))
+    (unless (member fmt '("json" "outline"))
+      (error "Invalid format %S (expected \"json\" or \"outline\")" fmt))
+    (denote-mcp--validate-positive-int max-depth "max_depth")
     (denote-mcp--notes-async
      nil
      (lambda (err notes)
        (if err
            (funcall done err nil)
          (condition-case e
-             (let* ((filtered (seq-filter
-                               (lambda (n)
-                                 (and (member (denote-mcp--note-ext n) '("org" "md"))
-                                      (when-let* ((seq (denote-mcp--note-seq n)))
-                                        (or (null root) (string-prefix-p root seq)))))
-                               notes))
-                    (sorted (sort (copy-sequence filtered)
-                                  (lambda (a b) (string< (denote-mcp--note-seq a)
-                                                         (denote-mcp--note-seq b))))))
-               (if (or (not titles) (null sorted))
-                   (let ((rows (mapcar
-                                (lambda (n)
-                                  (list :sequence (denote-mcp--note-seq n)
-                                        :id (denote-mcp--note-id n)
-                                        :title (denote-mcp--note-slug n)
-                                        :path (denote-mcp--note-path n)))
-                                sorted)))
-                     (funcall done nil (list :count (length rows) :notes (vconcat rows))))
+             (let* ((entries (denote-mcp--seq-entries notes root))
+                    (has-root (and (stringp root) (not (string-empty-p root))))
+                    (root-toks (when has-root (denote-mcp--seq-tokens root)))
+                    (base-depth (if root-toks (1- (length root-toks)) 0))
+                    (counts (denote-mcp--subtree-counts entries))
+                    (total-count (length entries))
+                    (idx 0)
+                    (shown nil))
+               (dolist (entry entries)
+                 (let* ((toks (cdr entry))
+                        (rel-depth (- (length toks) base-depth))
+                        (ct (aref counts idx)))
+                   (when (or (null max-depth) (<= rel-depth max-depth))
+                     (push (list (car entry) toks (car ct) (cdr ct)) shown)))
+                 (cl-incf idx))
+               (setq shown (nreverse shown))
+               (if (or (not titles) (null shown))
+                   (funcall done nil
+                            (denote-mcp--format-seq-tree
+                             shown
+                             (mapcar (lambda (item)
+                                       (denote-mcp--note-slug (car item)))
+                                     shown)
+                             fmt total-count base-depth))
                  (denote-mcp--run-batch-elisp-async
                   '(mapcar
                     (lambda (entry)
@@ -1408,17 +1562,14 @@ With KEYWORD-ONLY, ARGS use `set' instead of `new_keywords' and no title."
                   (lambda (terr title-list)
                     (if terr
                         (funcall done terr nil)
-                      (let ((rows (cl-mapcar
-                                   (lambda (n title)
-                                     (list :sequence (denote-mcp--note-seq n)
-                                           :id (denote-mcp--note-id n)
-                                           :title title
-                                           :path (denote-mcp--note-path n)))
-                                   sorted title-list)))
-                        (funcall done nil (list :count (length rows) :notes (vconcat rows))))))
-                  (mapcar (lambda (n)
-                            (cons (denote-mcp--note-path n) (denote-mcp--note-slug n)))
-                          sorted))))
+                      (funcall done nil
+                               (denote-mcp--format-seq-tree
+                                shown title-list fmt total-count base-depth))))
+                  (mapcar (lambda (item)
+                            (let ((n (car item)))
+                              (cons (denote-mcp--note-path n)
+                                    (denote-mcp--note-slug n))))
+                          shown))))
            (error (funcall done (error-message-string e) nil))))))))
 
 ;; 16. denote_verify
@@ -1611,117 +1762,234 @@ common stop words and single-character words."
       (or words (seq-filter (lambda (w) (> (length w) 1)) raw-words)))))
 
 (defun denote-mcp--body-size (file)
-  "Return the size of FILE past its leading #+ front matter block."
+  "Return the size of FILE past its leading front matter block."
   (with-temp-buffer
-    (insert-file-contents file)
+    (let ((file-name-handler-alist nil)
+          (coding-system-for-read 'utf-8-unix)
+          (inhibit-modification-hooks t))
+      (insert-file-contents file))
     (goto-char (point-min))
-    (while (looking-at "^#\\+") (forward-line 1))
+    (if-let* ((bounds (denote-mcp--md-frontmatter-bounds)))
+        (progn
+          (goto-char (cdr bounds))
+          (forward-line 1))
+      (while (looking-at "^#\\+") (forward-line 1)))
     (- (point-max) (point))))
 
-(defun denote-mcp-suggest-parent (tags &optional top-n title)
-  "Rank sequence nodes as candidate parents for a new note tagged TAGS.
-Score is overlap with the node's own tags plus half the overlap with the tags
-of all its descendants; ties go to the node with more descendants.  Return up
-to TOP-N (default 5) plists.
+(defun denote-mcp--idf-weight (df total)
+  "Return smoothed inverse document frequency weight for DF out of TOTAL.
+Returns 0.0 when DF is zero.  For universal terms (DF = TOTAL) returns a
+tiny positive floor so single-note collections still produce a match."
+  (if (<= df 0)
+      0.0
+    (max 0.01 (log (/ (+ 1.0 total) (+ 1.0 df))))))
 
-When TAGS overlap is zero across all candidates (e.g. no tag matches or tags
-are empty) and TITLE is non-nil, falls back to scoring by word overlap between
-TITLE and each node's title (and half-weighted descendant titles).
+(defun denote-mcp--term-df (items-terms)
+  "Return a hash table mapping each unique term to its document frequency.
+ITEMS-TERMS is a sequence of unique term lists, one per candidate note."
+  (let ((df (make-hash-table :test #'equal)))
+    (seq-doseq (terms items-terms)
+      (dolist (term terms)
+        (cl-incf (map-elt df term 0))))
+    df))
 
-The index is built from file names only.  Descendants are found in one pass
-over the sorted sequences (a node's subtree is the contiguous run after it),
-and files are read only for the winners."
-  (let* ((tagset (mapcar #'downcase tags))
-         (nodes (seq-filter (lambda (n) (and (denote-mcp--note-seq n)
-                                             (equal (denote-mcp--note-ext n) "org")))
-                            (denote-mcp--notes)))
-         (vec (vconcat (sort (copy-sequence nodes)
-                             (lambda (a b) (string< (denote-mcp--note-seq a)
-                                                    (denote-mcp--note-seq b))))))
+(defun denote-mcp--score-terms (query own desc df total)
+  "Score QUERY terms against OWN and descendant DESC term lists.
+DF maps terms to document frequencies out of TOTAL candidates.  Returns
+\(SCORE . MATCHED-PAIRS) where each pair is (TERM . WEIGHT)."
+  (let ((score 0.0)
+        (matched nil))
+    (dolist (q query)
+      (let ((w (denote-mcp--idf-weight (map-elt df q 0) total)))
+        (when (> w 0.0)
+          (let ((contrib 0.0))
+            (when (member q own)
+              (cl-incf contrib w))
+            (when (member q desc)
+              (cl-incf contrib (* 0.5 w)))
+            (when (> contrib 0.0)
+              (cl-incf score contrib)
+              (push (cons q contrib) matched))))))
+    (cons score matched)))
+
+(defun denote-mcp--suggest-candidate-better-p (a b)
+  "Return non-nil if candidate plist A ranks ahead of B.
+Higher score wins; ties break toward deeper sequence, then higher child
+count, then earlier sequence in natural token order."
+  (let ((sa (plist-get a :score))
+        (sb (plist-get b :score)))
+    (cond
+     ((/= sa sb) (> sa sb))
+     ((/= (plist-get a :depth) (plist-get b :depth))
+      (> (plist-get a :depth) (plist-get b :depth)))
+     ((/= (plist-get a :count) (plist-get b :count))
+      (> (plist-get a :count) (plist-get b :count)))
+     (t (denote-mcp--seq-tokens< (plist-get a :tokens)
+                                 (plist-get b :tokens))))))
+
+(defun denote-mcp--next-child-sequence (seq all)
+  "Compute next child sequence for SEQ given existing sequences ALL.
+Infers the sequence scheme from SEQ when `denote-mcp-sequence-scheme' is
+nil and SEQ does not match the ambient `denote-sequence-scheme'."
+  (let* ((scheme (or denote-mcp-sequence-scheme
+                     (if (denote-sequence-user-selected-scheme-p seq)
+                         denote-sequence-scheme
+                       (cdr (denote-sequence-and-scheme-p seq)))))
+         (denote-sequence-scheme scheme)
+         (compatible (when scheme
+                       (seq-filter #'denote-sequence-user-selected-scheme-p all))))
+    (when compatible
+      (ignore-errors (denote-sequence-get-new 'child seq compatible)))))
+
+(defun denote-mcp--build-parent-suggestion (r all verbose)
+  "Format ranked candidate plist R into a tool result plist.
+ALL is the list of all existing sequences.  When VERBOSE is nil, omits
+`:path' and `:sample_children' for compact output."
+  (let* ((node (plist-get r :node))
+         (seq (denote-mcp--note-seq node))
+         (file (denote-mcp--note-path node))
+         (count (plist-get r :count))
+         (is-cat (and (> count 0)
+                      (< (denote-mcp--body-size file)
+                         denote-mcp--category-body-threshold)))
+         (base (list :sequence seq
+                     :id (denote-mcp--note-id node)
+                     :title (denote-mcp--title file (denote-mcp--note-slug node))
+                     :score (plist-get r :score)
+                     :category (if is-cat t :json-false)
+                     :child_count count
+                     :match_reasons (vconcat (plist-get r :reasons))
+                     :next_sequence (denote-mcp--next-child-sequence seq all))))
+    (if verbose
+        (append base
+                (list :path file
+                      :sample_children
+                      (vconcat
+                       (mapcar (lambda (c)
+                                 (denote-mcp--title (denote-mcp--note-path c)
+                                                    (denote-mcp--note-slug c)))
+                               (plist-get r :sample)))))
+      base)))
+
+(defun denote-mcp--collect-descendants (vec tags-vec words-vec idx tagset query-words verbose)
+  "Collect descendant stats and sample notes for IDX in VEC.
+TAGS-VEC and WORDS-VEC hold per-node terms; TAGSET and QUERY-WORDS gate
+collection.  When VERBOSE is non-nil, keeps up to 3 sample notes.
+Returns plist `:count', `:tags', `:words', and `:sample'."
+  (let* ((n (length vec))
+         (toks (cdr (aref vec idx)))
+         (j (1+ idx))
+         (child-tags nil)
+         (child-words nil)
+         (count 0)
+         (sample nil))
+    (while (and (< j n)
+                (denote-mcp--seq-tokens-prefix-p toks (cdr (aref vec j)) nil))
+      (let* ((entry (aref vec j))
+             (child (car entry)))
+        (unless (equal toks (cdr entry))
+          (cl-incf count)
+          (when (and verbose (< (length sample) 3))
+            (push child sample))
+          (when tagset
+            (dolist (k (aref tags-vec j))
+              (cl-pushnew k child-tags :test #'equal)))
+          (when query-words
+            (dolist (w (aref words-vec j))
+              (cl-pushnew w child-words :test #'equal)))))
+      (cl-incf j))
+    (list :count count
+          :tags child-tags
+          :words child-words
+          :sample (nreverse sample))))
+
+(defun denote-mcp--score-suggest-entries (entries tagset query-words verbose)
+  "Score sorted ENTRIES against TAGSET and QUERY-WORDS using IDF.
+VERBOSE controls whether sample descendants are kept.  Returns a list
+of candidate plists with positive scores."
+  (let* ((vec (vconcat entries))
          (n (length vec))
-         (scored nil)
-         (fallback-used nil))
-    (when tagset
+         (tags-vec (make-vector n nil))
+         (words-vec (make-vector n nil))
+         (scored nil))
+    (dotimes (i n)
+      (let ((node (car (aref vec i))))
+        (aset tags-vec i
+              (seq-uniq (mapcar #'downcase (denote-mcp--note-keywords node))))
+        (aset words-vec i
+              (seq-uniq (denote-mcp--title-words (denote-mcp--note-slug node))))))
+    (let ((tag-df (when tagset (denote-mcp--term-df tags-vec)))
+          (word-df (when query-words (denote-mcp--term-df words-vec))))
       (dotimes (i n)
-        (let* ((node (aref vec i))
-               (seq (denote-mcp--note-seq node))
-               (j (1+ i))
-               (child-tags nil)
-               (count 0)
-               (sample nil))
-          (while (and (< j n) (string-prefix-p seq (denote-mcp--note-seq (aref vec j))))
-            (let ((child (aref vec j)))
-              (unless (equal (denote-mcp--note-seq child) seq)
-                (cl-incf count)
-                (when (< (length sample) 3) (push child sample))
-                (dolist (k (denote-mcp--note-keywords child)) (cl-pushnew k child-tags :test #'equal))))
-            (cl-incf j))
-          (let ((overlap (+ (length (cl-intersection tagset (denote-mcp--note-keywords node) :test #'equal))
-                            (* 0.5 (length (cl-intersection tagset child-tags :test #'equal))))))
-            (when (> overlap 0)
-              (push (list :node node :overlap overlap :count count :sample (nreverse sample)) scored))))))
-    ;; Title-word fallback: activate only when tag overlap is zero across all candidates
-    (when (and (null scored) title (stringp title))
-      (let ((query-words (denote-mcp--title-words title)))
-        (when query-words
-          (setq fallback-used t)
-          (dotimes (i n)
-            (let* ((node (aref vec i))
-                   (seq (denote-mcp--note-seq node))
-                   (j (1+ i))
-                   (child-words nil)
-                   (count 0)
-                   (sample nil)
-                   (node-words (denote-mcp--title-words (denote-mcp--note-slug node))))
-              (while (and (< j n) (string-prefix-p seq (denote-mcp--note-seq (aref vec j))))
-                (let ((child (aref vec j)))
-                  (unless (equal (denote-mcp--note-seq child) seq)
-                    (cl-incf count)
-                    (when (< (length sample) 3) (push child sample))
-                    (dolist (w (denote-mcp--title-words (denote-mcp--note-slug child)))
-                      (cl-pushnew w child-words :test #'equal))))
-                (cl-incf j))
-              (let ((overlap (+ (length (cl-intersection query-words node-words :test #'equal))
-                                (* 0.5 (length (cl-intersection query-words child-words :test #'equal))))))
-                (when (> overlap 0)
-                  (push (list :node node :overlap overlap :count count :sample (nreverse sample)) scored))))))))
-    (let ((top (seq-take
-                (sort scored
-                      (lambda (a b)
-                        (or (> (plist-get a :overlap) (plist-get b :overlap))
-                            (and (= (plist-get a :overlap) (plist-get b :overlap))
-                                 (> (plist-get a :count) (plist-get b :count))))))
-                (or top-n 5)))
-          (all (denote-mcp--sequences)))
-      (denote-mcp--with-scheme
-        (mapcar
-         (lambda (r)
-           (let* ((node (plist-get r :node))
-                  (file (denote-mcp--note-path node)))
-             (list :sequence (denote-mcp--note-seq node)
-                   :title (denote-mcp--title file (denote-mcp--note-slug node))
-                   :path file
-                   :overlap (plist-get r :overlap)
-                   :fallback (if fallback-used t :json-false)
-                   :category (if (and (> (plist-get r :count) 0)
-                                      (< (denote-mcp--body-size file) denote-mcp--category-body-threshold))
-                                 t :json-false)
-                   :child_count (plist-get r :count)
-                   :sample_children (vconcat (mapcar (lambda (c) (denote-mcp--title (denote-mcp--note-path c) (denote-mcp--note-slug c)))
-                                                     (plist-get r :sample)))
-                   :next_sequence (denote-sequence-get-new 'child (denote-mcp--note-seq node) all))))
-         top)))))
+        (let* ((entry (aref vec i))
+               (desc (denote-mcp--collect-descendants
+                      vec tags-vec words-vec i tagset query-words verbose))
+               (tr (when tagset
+                     (denote-mcp--score-terms
+                      tagset (aref tags-vec i) (plist-get desc :tags) tag-df n)))
+               (wr (when query-words
+                     (denote-mcp--score-terms
+                      query-words (aref words-vec i) (plist-get desc :words) word-df n)))
+               (raw-score (+ (or (car tr) 0.0) (or (car wr) 0.0))))
+          (when (> raw-score 0.0)
+            (let* ((pairs (sort (append (cdr tr) (cdr wr))
+                                (lambda (a b) (> (cdr a) (cdr b)))))
+                   (reasons (seq-take
+                             (seq-uniq (mapcar #'car pairs) #'equal) 6))
+                   (score (/ (round (* raw-score 100.0)) 100.0)))
+              (push (list :node (car entry)
+                          :tokens (cdr entry)
+                          :score score
+                          :depth (length (cdr entry))
+                          :count (plist-get desc :count)
+                          :reasons reasons
+                          :sample (plist-get desc :sample))
+                    scored))))))
+    scored))
+
+(defun denote-mcp-suggest-parent (tags &optional top-n title root-sequence verbose)
+  "Rank sequence nodes as candidate parents for TAGS and TITLE.
+Includes .org and .md notes (scoped to ROOT-SEQUENCE when non-empty) and
+matches sequence descendants strictly at token boundaries.  Combines
+IDF-weighted own tags (plus 0.5x descendant tags) and own title/slug
+words (plus 0.5x descendant words).  Ties break toward deeper sequences.
+Returns up to TOP-N (default 5) compact plists; VERBOSE adds `:path' and
+`:sample_children'.  Files are read only for the returned winners."
+  (denote-mcp--validate-positive-int top-n "top_n")
+  (let* ((tagset (seq-uniq
+                  (delq nil
+                        (mapcar (lambda (s)
+                                  (when (and (stringp s) (not (string-empty-p s)))
+                                    (downcase s)))
+                                tags))))
+         (query-words (when (and title (stringp title))
+                        (seq-uniq (denote-mcp--title-words title)))))
+    (when (or tagset query-words)
+      (when-let* ((entries (denote-mcp--seq-entries (denote-mcp--notes) root-sequence))
+                  (scored (denote-mcp--score-suggest-entries
+                           entries tagset query-words verbose))
+                  (top (seq-take
+                        (sort scored #'denote-mcp--suggest-candidate-better-p)
+                        (or top-n 5))))
+        (let ((all (seq-uniq (denote-mcp--sequences) #'equal)))
+          (mapcar (lambda (r)
+                    (denote-mcp--build-parent-suggestion r all verbose))
+                  top))))))
 
 (mcpkit-register-tool 'denote_suggest_parent 'denote
-  :description "Rank existing sequence nodes as candidate parents for a new note by tag overlap (own tags plus half-weighted descendant tags). When tag overlap across all candidates is zero and title is provided, falls back to title word overlap. Each result has next_sequence ready for denote_seq_set or denote_create_note."
+  :description "Rank sequence nodes as candidate parents using combined IDF-weighted tag and title/slug word scoring (own matches plus 0.5x descendant matches). Matches .org and .md notes at token boundaries and breaks ties toward deeper sequences. Compact by default (omits path and sample_children unless verbose=true). Each result carries next_sequence and match_reasons."
   :input-schema '(:type "object"
                   :properties (:tags (:type "array" :items (:type "string") :description "Tags of the new note")
                                :top_n (:type "integer" :description "Max candidates (default 5)")
-                               :title (:type "string" :description "Optional title of the new note for fallback matching when tag overlap is zero"))
-                  :required ["tags"])
+                               :title (:type "string" :description "Title of the new note (always scored with IDF alongside tags)")
+                               :root_sequence (:type "string" :description "Optional root sequence to scope candidates and IDF")
+                               :verbose (:type "boolean" :description "Include path and sample_children (default false)"))
+                  :required [])
   (denote-mcp-suggest-parent (denote-mcp--list (plist-get args :tags))
                              (plist-get args :top_n)
-                             (plist-get args :title)))
+                             (plist-get args :title)
+                             (plist-get args :root_sequence)
+                             (denote-mcp--arg-bool args :verbose nil)))
 
 ;; 21. denote_find_authorship
 (defun denote-mcp-find-authorship (phrase &optional pathspecs show)
