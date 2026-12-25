@@ -237,6 +237,96 @@ child, an unused signature is assigned as given)."
           :counts (mapcar (lambda (c) (list :status (car c) :n (cdr c)))
                           (plist-get r :counts)))))
 
+;;;###autoload
+(defun denote-mcp-notes-plan-close-status (note)
+  "Return close-readiness status plist for Denote plan NOTE.
+Keys: `:ready' (non-nil when all tasks are DONE and status is not
+`complete'), `:file', `:id', `:execution-status', `:open-count', and
+`:question-count'.  Does not modify NOTE."
+  (let* ((file (denote-mcp-notes--file note))
+         (identity (denote-mcp--note-from-path file))
+         (exec-status (with-current-buffer (find-file-noselect file)
+                        (save-excursion
+                          (goto-char (point-min))
+                          (when (re-search-forward
+                                 "^#\\+execution_status:[ \t]*\\(.*?\\)[ \t]*$"
+                                 nil t)
+                            (string-trim (match-string-no-properties 1))))))
+         (next (denote-mcp-plan-next-tasks file))
+         (counts (plist-get next :counts))
+         (open-count 0)
+         (question-count (length (denote-mcp-plan-unresolved-questions file))))
+    (dolist (pair counts)
+      (unless (member (car pair) '("DONE" "CANCELED" "CANCELLED"))
+        (setq open-count (+ open-count (cdr pair)))))
+    (list :ready (and (not (equal exec-status "complete"))
+                      (not (null counts))
+                      (= open-count 0))
+          :file file
+          :id (and identity (denote-mcp--note-id identity))
+          :execution-status exec-status
+          :open-count open-count
+          :question-count question-count)))
+
+;;;###autoload
+(cl-defun denote-mcp-notes-close
+    (note &key confirmed (resolve-questions t) (close-agenda t) (mark-executed t))
+  "Close Denote plan or tracker NOTE and return structured effect results.
+Requires CONFIRMED to be t.  RESOLVE-QUESTIONS sweeps remaining
+QUESTION headings when non-nil; nil errors if any remain unresolved.
+CLOSE-AGENDA closes the matching `agentic.org' TODO when non-nil.
+MARK-EXECUTED tags the note `x' and renames the file when non-nil."
+  (unless (eq confirmed t)
+    (user-error
+     "Closing a note needs explicit user confirmation; pass confirmed true only after asking"))
+  (let* ((file (denote-mcp-notes--file note))
+         (identity (denote-mcp--note-from-path file))
+         (effects nil)
+         (failed nil))
+    (denote-mcp-notes--with-clean-org file
+      (when (not resolve-questions)
+        (org-map-entries
+         (lambda ()
+           (when (member (org-get-todo-state) '("QUESTION" "IGNORED"))
+             (user-error "Answer unresolved questions before closeout")))
+         nil 'file))
+      (dolist (spec `((resolve_questions . ,resolve-questions)
+                      (execution_status . t)
+                      (close_agenda . ,close-agenda)
+                      (mark_executed . ,mark-executed)))
+        (let ((effect (car spec))
+              (enabled (cdr spec)))
+          (cond
+           ((not enabled)
+            (push (list :effect (symbol-name effect) :status "skipped") effects))
+           (failed
+            (push (list :effect (symbol-name effect) :status "pending") effects))
+           (t
+            (condition-case error-data
+                (progn
+                  (pcase effect
+                    ('resolve_questions (denote-mcp-plan-sweep-open-questions file))
+                    ('execution_status (denote-mcp-plan-set-execution-status file "complete"))
+                    ('close_agenda
+                     (unless (fboundp 'orgx-mcp-close-task)
+                       (error "Agenda close capability unavailable"))
+                     (let ((agenda (orgx-mcp--target-file
+                                    (orgx-mcp-capture-target '("artt" "art" "att" "at")))))
+                       (denote-mcp-notes--with-clean-org agenda
+                         (orgx-mcp-close-task file))))
+                    ('mark_executed
+                     (setq file (or (plist-get (denote-mcp--mark-executed file) :path) file))))
+                  (push (list :effect (symbol-name effect) :status "applied") effects))
+              (error
+               (setq failed t
+                     file (or (buffer-file-name) file))
+               (push (list :effect (symbol-name effect) :status "failed"
+                           :error (error-message-string error-data))
+                     effects))))))))
+    (list :status (if failed "partial" "ok") :file file :path file
+          :id (and identity (denote-mcp--note-id identity))
+          :effects (vconcat (nreverse effects)))))
+
 (mcpkit-register-tool 'denote_close_note 'denote-workflow
   :description "Close a plan or tracker note: answer remaining questions, set execution_status complete, close its agentic.org TODO, tag it x (renames the file). Irreversible-ish and user-visible: only call after the user explicitly confirmed completion, and pass confirmed true."
   :input-schema '(:type "object"
@@ -246,51 +336,20 @@ child, an unused signature is assigned as given)."
 					   :close_agenda (:type "boolean" :description "Close matching agenda task (default true)")
 					   :mark_executed (:type "boolean" :description "Tag x and rename (default true)"))
 			:required ["note" "confirmed"])
-  (unless (eq (plist-get args :confirmed) t)
-    (user-error "Closing a note needs explicit user confirmation; pass confirmed true only after asking"))
-  (let* ((file (denote-mcp-notes--file (plist-get args :note)))
-         (identity (denote-mcp--note-from-path file))
-         (effects nil)
-         (failed nil))
-    (denote-mcp-notes--with-clean-org file
-				      (when (and (plist-member args :resolve_questions)
-						 (not (eq (plist-get args :resolve_questions) t)))
-					(org-map-entries
-					 (lambda ()
-					   (when (member (org-get-todo-state) '("QUESTION" "IGNORED"))
-					     (user-error "Answer unresolved questions before closeout")))
-					 nil 'file))
-				      (dolist (effect '(resolve_questions execution_status close_agenda mark_executed))
-					(let ((enabled (or (eq effect 'execution_status)
-							   (not (plist-member args (intern (concat ":" (symbol-name effect)))))
-							   (eq (plist-get args (intern (concat ":" (symbol-name effect)))) t))))
-					  (cond
-					   ((not enabled) (push (list :effect (symbol-name effect) :status "skipped") effects))
-					   (failed (push (list :effect (symbol-name effect) :status "pending") effects))
-					   (t
-					    (condition-case error-data
-						(progn
-						  (pcase effect
-						    ('resolve_questions (denote-mcp-plan-sweep-open-questions file))
-						    ('execution_status (denote-mcp-plan-set-execution-status file "complete"))
-						    ('close_agenda
-						     (unless (fboundp 'orgx-mcp-close-task)
-						       (error "Agenda close capability unavailable"))
-						     (let ((agenda (orgx-mcp--target-file
-								    (orgx-mcp-capture-target '("artt" "art" "att" "at")))))
-						       (denote-mcp-notes--with-clean-org agenda
-											 (orgx-mcp-close-task file))))
-						    ('mark_executed
-						     (setq file (or (plist-get (denote-mcp--mark-executed file) :path) file))))
-						  (push (list :effect (symbol-name effect) :status "applied") effects))
-					      (error
-               (setq failed t
-                     file (or (buffer-file-name) file))
-					       (push (list :effect (symbol-name effect) :status "failed"
-							   :error (error-message-string error-data)) effects))))))))
-    (list :status (if failed "partial" "ok") :file file :path file
-          :id (and identity (denote-mcp--note-id identity))
-          :effects (vconcat (nreverse effects)))))
+  (let ((resolve-q (if (plist-member args :resolve_questions)
+                       (eq (plist-get args :resolve_questions) t)
+                     t))
+        (close-ag (if (plist-member args :close_agenda)
+                      (eq (plist-get args :close_agenda) t)
+                    t))
+        (mark-ex (if (plist-member args :mark_executed)
+                     (eq (plist-get args :mark_executed) t)
+                   t)))
+    (denote-mcp-notes-close (plist-get args :note)
+                            :confirmed (plist-get args :confirmed)
+                            :resolve-questions resolve-q
+                            :close-agenda close-ag
+                            :mark-executed mark-ex)))
 
 (mcpkit-register-tool 'denote_tracker_list 'denote-workflow
   :description "List Org tracker tasks by stable ID, with optional exact status and category filters. This is not dependency readiness."

@@ -99,5 +99,42 @@
         (should (search-forward "** TODO New task" nil t))
         (should (search-forward "Details" nil t))))))
 
+(ert-deftest test-denote-notes/direct-close-and-readiness ()
+  (test-denote-notes--with-dir
+    (let* ((org-todo-keywords
+            '((sequence "TODO" "INPROGRESS" "BLOCKED" "|" "DONE" "CANCELED")
+              (sequence "QUESTION" "|" "ANSWERED" "IGNORED")))
+           (res (test-denote-notes--call
+                 "denote_create_typed_note" :title "Close me" :type "plan"
+                 :content (concat "* Tasks\n"
+                                  "** DONE Task one\n"
+                                  ":PROPERTIES:\n:CUSTOM_ID: t1\n:END:\n"
+                                  "* Execution Plan\n"
+                                  "| Task | Dependencies | Status |\n"
+                                  "|------+--------------+--------|\n"
+                                  "| [[#t1][Task one]] | — | DONE |\n"
+                                  "* Open Questions\n"
+                                  "** QUESTION Open fork? :question:\n"
+                                  "* Feedback\n")))
+           (path (plist-get res :path))
+           (status (denote-mcp-notes-plan-close-status path)))
+      (should (plist-get status :ready))
+      (should (= (plist-get status :open-count) 0))
+      (should (= (plist-get status :question-count) 1))
+      ;; Confirmation guard
+      (should-error (denote-mcp-notes-close path :confirmed nil))
+      ;; Strict close fails when QUESTION remains unresolved
+      (should-error (denote-mcp-notes-close path :confirmed t :resolve-questions nil))
+      ;; Sweep close succeeds and marks complete + :x:
+      (let ((closed (denote-mcp-notes-close path :confirmed t
+                                            :resolve-questions t
+                                            :close-agenda nil
+                                            :mark-executed t)))
+        (should (equal (plist-get closed :status) "ok"))
+        (should (string-match-p "__agent_plan_x" (plist-get closed :path)))
+        (should-not (plist-get (denote-mcp-notes-plan-close-status
+                                (plist-get closed :path))
+                               :ready))))))
+
 (provide 'test-denote-workflow-notes)
 ;;; test-denote-workflow-notes.el ends here
