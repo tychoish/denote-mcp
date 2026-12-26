@@ -1401,5 +1401,74 @@ Returns (ERR . RESULT)."
           (should-not (string-search "#+signature:" (buffer-string)))
           (should (string-match-p "^signature: \"4a\"$" (buffer-string))))))))
 
+(ert-deftest test-denote-mcp/characterize-batch-elisp-roundtrips ()
+  "Characterize real batch execution, nil, Unicode, errors, and cleanup."
+  (let* ((tmp (make-temp-file "denote-batch-char-" t))
+         (temporary-file-directory tmp)
+         (run (lambda (form &optional input)
+                (let (res done-p)
+                  (denote-mcp--run-batch-elisp-async
+                   form (lambda (err val) (setq res (list err val) done-p t))
+                   input)
+                  (let ((deadline (+ (float-time) 10)))
+                    (while (and (not done-p) (< (float-time) deadline))
+                      (accept-process-output nil 0.02)))
+                  (unless done-p (ert-fail "batch worker timed out"))
+                  res))))
+    (unwind-protect
+        (progn
+          (let ((ok (funcall run '(list (emacs-pid) (plist-get input :text) nil)
+                             '(:text "café 日本語"))))
+            (should-not (car ok))
+            (should (/= (nth 0 (cadr ok)) (emacs-pid)))
+            (should (equal (nth 1 (cadr ok)) "café 日本語"))
+            (should-not (nth 2 (cadr ok))))
+          (should (equal (funcall run 'nil) '(nil nil)))
+          (let ((child-err (funcall run '(error "child failed"))))
+            (should (equal (car child-err) "child failed"))
+            (should-not (cadr child-err)))
+          (let ((exit-err (funcall run '(kill-emacs 3))))
+            (should (string-match-p "code 3" (car exit-err)))
+            (should-not (cadr exit-err)))
+          (should-not (directory-files tmp nil "\\`[^.]")))
+      (delete-directory tmp t))))
+
+(ert-deftest test-denote-mcp/characterize-batch-corrupt-output ()
+  "Unreadable child output is reported as an error with no leftover files."
+  (let* ((tmp (make-temp-file "denote-batch-corrupt-" t))
+         (temporary-file-directory tmp)
+         (result nil))
+    (unwind-protect
+        (progn
+          (denote-mcp--run-batch-elisp-async
+           '(progn (princ "(corrupt") (kill-emacs 0))
+           (lambda (err val) (setq result (list err val))))
+          (let ((deadline (+ (float-time) 10)))
+            (while (and (not result) (< (float-time) deadline))
+              (accept-process-output nil 0.02)))
+          (should result)
+          (should (stringp (car result)))
+          (should-not (cadr result))
+          (should-not (directory-files tmp nil "\\`sprite-")))
+      (delete-directory tmp t))))
+
+(ert-deftest test-denote-mcp/batch-cancel-skips-callback ()
+  "Cancelling a batch job skips CALLBACK and cleans up."
+  (let* ((tmp (make-temp-file "denote-batch-cancel-" t))
+         (temporary-file-directory tmp)
+         (called nil)
+         (job (denote-mcp--run-batch-elisp-async
+               '(sleep-for 30) (lambda (&rest _) (setq called t)))))
+    (unwind-protect
+        (progn
+          (should (sprite-worker-cancel job))
+          (let ((deadline (+ (float-time) 1)))
+            (while (< (float-time) deadline)
+              (accept-process-output nil 0.05)))
+          (should-not called)
+          (should-not (sprite-worker-cancel job))
+          (should-not (directory-files tmp nil "\\`[^.]")))
+      (delete-directory tmp t))))
+
 (provide 'test-denote-mcp)
 ;;; test-denote-mcp.el ends here

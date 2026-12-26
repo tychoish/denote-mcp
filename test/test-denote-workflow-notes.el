@@ -136,5 +136,27 @@
                                 (plist-get closed :path))
                                :ready))))))
 
+(ert-deftest test-denote-notes/interactive-close-plan ()
+  (test-denote-notes--with-dir
+    (let* ((path (plist-get (test-denote-notes--call
+                             "denote_create_typed_note" :title "Interactive close"
+                             :type "plan" :content "* Tasks\n* Feedback\n")
+                            :path))
+           (cands (denote-mcp-notes--open-candidates)))
+      (should (= (length cands) 1))
+      (should (equal (cdar cands) path))
+      ;; Declining the prompt leaves the note untouched.
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) nil)))
+        (should-error (denote-mcp-notes-close-plan path) :type 'user-error)
+        (should (file-exists-p path)))
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+                ((symbol-function 'orgx-mcp-capture-target) (lambda (_) nil))
+                ((symbol-function 'orgx-mcp--target-file) (lambda (_) path))
+                ((symbol-function 'orgx-mcp-close-task) #'ignore))
+        (let ((res (denote-mcp-notes-close-plan path t)))
+          (should (equal (plist-get res :status) "ok"))
+          (should (string-match-p "__agent_plan_x" (plist-get res :path)))
+          (should-not (denote-mcp-notes--open-candidates)))))))
+
 (provide 'test-denote-workflow-notes)
 ;;; test-denote-workflow-notes.el ends here

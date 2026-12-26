@@ -327,6 +327,49 @@ MARK-EXECUTED tags the note `x' and renames the file when non-nil."
           :id (and identity (denote-mcp--note-id identity))
           :effects (vconcat (nreverse effects)))))
 
+(defun denote-mcp-notes--open-candidates ()
+  "Return an alist of (LABEL . FILE) for plans and trackers not yet executed."
+  (let (alist)
+    (dolist (type '("plan" "tracker"))
+      (dolist (note (denote-mcp--find-notes :tags (list "agent" type)
+                                            :sort 'recent))
+        (unless (seq-contains-p (denote-mcp--note-keywords note) "x")
+          (let ((file (denote-mcp--note-path note)))
+            (push (cons (format "%s: %s (%s)" type
+                                (plist-get (denote-mcp--summary note) :title)
+                                (denote-mcp--note-id note))
+                        file)
+                  alist)))))
+    (nreverse alist)))
+
+(defun denote-mcp-notes--read-closable ()
+  "Prompt for a plan or tracker file to close.
+Default to the current buffer's file when it is a plan or tracker."
+  (let* ((candidates (or (denote-mcp-notes--open-candidates)
+                         (user-error "No open plans or trackers")))
+         (current (and buffer-file-name
+                       (rassoc (expand-file-name buffer-file-name) candidates)))
+         (choice (completing-read "Close plan or tracker: " candidates nil t
+                                  nil nil (car current))))
+    (cdr (assoc choice candidates))))
+
+;;;###autoload
+(defun denote-mcp-notes-close-plan (note &optional sweep-p)
+  "Interactively close the plan or tracker NOTE after confirmation.
+This is the stateless counterpart of `agent-shell-queue-close-active-plan':
+NOTE is chosen explicitly rather than read from buffer state.  With
+prefix argument SWEEP-P, sweep unresolved questions to ANSWERED;
+otherwise unresolved questions block the closeout.  Return the
+`denote-mcp-notes-close' result plist."
+  (interactive (list (denote-mcp-notes--read-closable) current-prefix-arg))
+  (unless (y-or-n-p (format "Close %s (tag x, rename, close agenda task)? "
+                            (file-name-nondirectory (denote-mcp-notes--file note))))
+    (user-error "Closeout cancelled"))
+  (let ((res (denote-mcp-notes-close note :confirmed t
+                                     :resolve-questions (and sweep-p t))))
+    (message "Closed %s: %s" (plist-get res :path) (plist-get res :status))
+    res))
+
 (mcpkit-register-tool 'denote_close_note 'denote-workflow
   :description "Close a plan or tracker note: answer remaining questions, set execution_status complete, close its agentic.org TODO, tag it x (renames the file). Irreversible-ish and user-visible: only call after the user explicitly confirmed completion, and pass confirmed true."
   :input-schema '(:type "object"

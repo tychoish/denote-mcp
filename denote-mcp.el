@@ -3,7 +3,7 @@
 ;; Author: Sam Kleinman <sam@tychoish.com>
 ;; Maintainer: Sam Kleinman <sam@tychoish.com>
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "29.1") (mcpkit "0.1.0") (denote "4.0.0") (denote-sequence "0.3.0") (denote-org "0.3.0") (denote-convert "0.1.0") (denote-sync "0.2.0"))
+;; Package-Requires: ((emacs "29.1") (mcpkit "0.1.0") (denote "4.0.0") (denote-sequence "0.3.0") (denote-org "0.3.0") (denote-convert "0.1.0") (denote-sync "0.2.0") (sprite "0.1.0"))
 ;; Homepage: https://github.com/tychoish/denote-mcp
 ;; Keywords: tools, mcp, denote, notes
 
@@ -28,12 +28,14 @@
 (require 'org)
 (require 'mcpkit)
 (require 'mcpkit-org)
+(require 'sprite-worker)
 (require 'denote)
 (require 'denote-sequence)
 (require 'denote-org)
 
 (defvar mdwn-install-grammars)
 (defvar denote-convert-after-conversion-functions)
+(declare-function mcpkit-on-cancel "mcpkit-tasks" (fn))
 (declare-function mdwn-to-org "mdwn" (markdown))
 (declare-function denote-convert-file-type "denote-convert" (file new-file-type))
 (declare-function denote-convert--front-matter-end "denote-convert" (file-type))
@@ -174,87 +176,34 @@ CALLBACK runs."
        (when (buffer-live-p err-buf) (kill-buffer err-buf))
        (signal (car err) (cdr err))))))
 
-(defun denote-mcp--write-sexp-file (file data)
-  "Write Lisp object DATA to FILE in UTF-8 without truncation."
-  (with-temp-file file
-    (let ((print-length nil)
-          (print-level nil)
-          (print-quoted t)
-          (coding-system-for-write 'utf-8-unix))
-      (prin1 data (current-buffer)))))
-
-(defun denote-mcp--read-sexp-file (file)
-  "Read and return one Lisp object from UTF-8 FILE."
-  (with-temp-buffer
-    (let ((coding-system-for-read 'utf-8-unix))
-      (insert-file-contents file))
-    (goto-char (point-min))
-    (read (current-buffer))))
+(defun denote-mcp--batch-outcome-callback (callback outcome)
+  "Translate worker OUTCOME plist and call CALLBACK with (ERR VALUE)."
+  (if (eq (map-elt outcome :status) 'ok)
+      (funcall callback nil (map-elt outcome :value))
+    (funcall callback
+             (or (map-elt outcome :error) "Batch process failed")
+             nil)))
 
 (defun denote-mcp--run-batch-elisp-async (code callback &optional input-data)
   "Evaluate CODE asynchronously in a fresh `emacs -Q --batch' process.
 CODE is a Lisp form evaluated with `input' bound to INPUT-DATA and the
 parent's `load-path' installed.  CALLBACK is called with (ERR RESULT),
-where ERR is an error message string or nil."
-  (let* ((emacs-bin (expand-file-name invocation-name invocation-directory))
-         (script-file (make-temp-file "denote-mcp-script-" nil ".el"))
-         (input-file (make-temp-file "denote-mcp-in-" nil ".eld"))
-         (output-file (make-temp-file "denote-mcp-out-" nil ".eld"))
-         (dirs (seq-filter (lambda (d) (and (stringp d) (file-directory-p d)))
-                           load-path))
-         (cleanup (lambda ()
-                    (dolist (f (list script-file input-file output-file))
-                      (when (and f (file-exists-p f))
-                        (ignore-errors (delete-file f)))))))
-    (condition-case err
-        (progn
-          (denote-mcp--write-sexp-file input-file input-data)
-          (with-temp-file script-file
-            (let ((print-length nil)
-                  (print-level nil)
-                  (coding-system-for-write 'utf-8-unix))
-              (prin1
-               `(progn
-                  (setq load-path (append ',dirs load-path)
-                        coding-system-for-read 'utf-8-unix
-                        coding-system-for-write 'utf-8-unix
-                        enable-local-variables nil)
-                  (let* ((input (with-temp-buffer
-                                  (insert-file-contents ,input-file)
-                                  (goto-char (point-min))
-                                  (read (current-buffer))))
-                         (res (condition-case e
-                                  (list :ok ,code)
-                                (error (list :err (error-message-string e))))))
-                    (with-temp-file ,output-file
-                      (let ((print-length nil)
-                            (print-level nil))
-                        (prin1 res (current-buffer))))))
-               (current-buffer))))
-          (denote-mcp--run-process-async
-           emacs-bin (list "-Q" "--batch" "-l" script-file)
-           (lambda (status _stdout stderr)
-             (let (payload read-err)
-               (if (and (zerop status) (file-exists-p output-file)
-                        (> (file-attribute-size (file-attributes output-file)) 0))
-                   (condition-case rerr
-                       (setq payload (denote-mcp--read-sexp-file output-file))
-                     (error (setq read-err (error-message-string rerr))))
-                 (setq read-err
-                       (format "Batch process failed (exit %s)%s"
-                               status
-                               (if (string-empty-p (string-trim stderr))
-                                   ""
-                                 (concat ": " (string-trim stderr))))))
-               (funcall cleanup)
-               (cond
-                (read-err (funcall callback read-err nil))
-                ((plist-member payload :err)
-                 (funcall callback (plist-get payload :err) nil))
-                (t (funcall callback nil (plist-get payload :ok))))))))
-      (error
-       (funcall cleanup)
-       (funcall callback (error-message-string err) nil)))))
+where ERR is an error message string or nil.  Cancelling the current MCP
+task cancels the worker without calling CALLBACK."
+  (let ((job (sprite-worker-run-async
+              code
+              (lambda (outcome)
+                (denote-mcp--batch-outcome-callback callback outcome))
+              :name "denote-mcp-batch"
+              :load-path (seq-filter
+                          (lambda (d) (and (stringp d) (file-directory-p d)))
+                          load-path)
+              :input input-data
+              :inhibit-local-variables t
+              :catch-errors t)))
+    (when (fboundp 'mcpkit-on-cancel)
+      (mcpkit-on-cancel (lambda () (sprite-worker-cancel job))))
+    job))
 
 (defun denote-mcp--filter-notes-by-regexp (notes dir regexp)
   "Filter NOTES under DIR to those whose relative path matches REGEXP."
