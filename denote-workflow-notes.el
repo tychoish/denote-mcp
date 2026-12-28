@@ -27,6 +27,7 @@
 (require 'denote-workflow-common)
 (require 'denote-workflow-plan)
 (require 'denote-workflow-tracker)
+(require 'denote-workflow-validate)
 
 (declare-function orgx-mcp-capture-run "orgx-mcp" (target heading &optional body-str clock-in-p))
 (declare-function orgx-mcp-capture-target "orgx-mcp" (keys))
@@ -47,6 +48,7 @@
                                :keywords (:type "array" :items (:type "string") :description "List of tag strings")
                                :sequence (:type "string" :description "Optional Folgezettel sequence (e.g. '3a1')")
                                :content (:type "string" :description "Initial note content body")
+                               :include_skeleton (:type "boolean" :description "Plans only: emit the canonical sections and sample tasks when content is omitted (default false)")
                                :file_type (:type "string" :enum ["org" "markdown" "text"] :description "File type (default org)")
                                :date (:type "string" :description "Optional date string YYYY-MM-DD")
                                :type (:type "string" :enum ["plan" "report" "tracker"]
@@ -73,12 +75,14 @@ Return t, or an error string when capture is unavailable or fails."
 (defun denote-mcp-notes-create (args)
   "Create a typed note from the `denote_create_note' tool ARGS plist.
 ARGS has :type (plan, report or tracker), :title and optional :content,
-:file_type and :sequence_or_parent (a parent signature gets its next
-child, an unused signature is assigned as given)."
+:keywords (added to the type's tags), :include_skeleton, :file_type and
+:sequence_or_parent (a parent signature gets its next child, an unused
+signature is assigned as given)."
   (let* ((type (intern (plist-get args :type)))
          (spec (or (alist-get type denote-mcp-notes-types)
                    (user-error "Unknown note type %S (plan, report or tracker)" type)))
-         (tags (plist-get spec :tags))
+         (tags (seq-uniq (append (plist-get spec :tags)
+                                 (denote-mcp--list (plist-get args :keywords)))))
          (capture (if (plist-member args :capture)
                       (eq (plist-get args :capture) t)
                     (plist-get spec :capture)))
@@ -86,11 +90,15 @@ child, an unused signature is assigned as given)."
          (content (plist-get args :content))
          (ft-str (plist-get args :file_type))
          (ft (if (and ft-str (string-prefix-p "markdown" ft-str)) 'markdown-yaml 'org))
+         (content (or content
+                      (and (eq type 'plan) (eq ft 'org)
+                           (eq (plist-get args :include_skeleton) t)
+                           denote-mcp-common--plan-skeleton)))
          (denote-directory (denote-mcp-get-directory))
          (captured nil) file-path id)
     (denote-mcp-mutating
      (save-window-excursion
-       (denote title tags ft nil nil (plist-get spec :template))
+       (denote title (copy-sequence tags) ft nil nil (plist-get spec :template))
        (when (eq ft 'org) (denote-mcp-common--normalize-frontmatter))
        (goto-char (point-max))
        (unless (bolp) (insert "\n"))
@@ -99,6 +107,11 @@ child, an unused signature is assigned as given)."
        (save-buffer)
        (setq file-path (denote-mcp-common--place-in-sequence
                         (buffer-file-name) (plist-get args :sequence_or_parent) tags))
+       ;; Sequence placement rewrites the frontmatter, so tidy it again.
+       (when (eq ft 'org)
+         (with-current-buffer (find-file-noselect file-path)
+           (denote-mcp-common--normalize-frontmatter)
+           (when (buffer-modified-p) (save-buffer))))
        (setq denote-mcp-common--last-created-file file-path
              denote-mcp-tracker--last-created-file
              (if (eq type 'tracker) file-path denote-mcp-tracker--last-created-file)
@@ -223,7 +236,7 @@ child, an unused signature is assigned as given)."
             :marked_executed (if (plist-get result :marked) t :json-false)))))
 
 (mcpkit-register-tool 'denote_next_tasks 'denote-workflow
-  :description "Read an Org plan's Execution Plan: TODO tasks whose dependencies are done, dependency groups and status counts. Not a tracker query; resume active tasks separately."
+  :description "Read an Org plan's task graph (:DEPENDS: properties, or a legacy Execution Plan table): TODO tasks whose dependencies are done, dependency groups and status counts. Not a tracker query; resume active tasks separately."
   :input-schema '(:type "object"
 			:properties (:note (:type "string" :description "Plan file path, denote ID, or slug"))
 			:required ["note"])
@@ -369,6 +382,81 @@ otherwise unresolved questions block the closeout.  Return the
                                      :resolve-questions (and sweep-p t))))
     (message "Closed %s: %s" (plist-get res :path) (plist-get res :status))
     res))
+
+(mcpkit-register-tool 'denote_render_plan 'denote-workflow
+  :description "Render an Org plan's task dependency graph on demand as an Org table, ASCII rounds or a Mermaid flowchart. Read-only."
+  :input-schema '(:type "object"
+                  :properties (:note (:type "string" :description "Plan file path, denote ID, or slug")
+                               :format (:type "string" :enum ["table" "ascii" "mermaid"] :description "Default table")
+                               :include_done (:type "boolean" :description "Include finished tasks (default false)"))
+                  :required ["note"])
+  (let ((file (denote-mcp-notes--file (plist-get args :note))))
+    (list :status "ok" :file file
+          :rendered (denote-mcp-plan-render file (plist-get args :format)
+                                            (eq (plist-get args :include_done) t)))))
+
+(defun denote-mcp-notes--frontmatter-end ()
+  "Return the position after the leading `#+key:' lines of the current buffer."
+  (save-excursion
+    (goto-char (point-min))
+    (while (looking-at-p "#\\+[A-Za-z_]+:")
+      (forward-line 1))
+    (point)))
+
+;;;###autoload
+(cl-defun denote-mcp-notes-replace-body (note content &key (preserve-frontmatter t) dry-run)
+  "Replace the body of Org NOTE with CONTENT and save.
+The leading `#+key:' lines survive unless PRESERVE-FRONTMATTER is nil.
+With DRY-RUN, report the sizes without touching the note.  Refuse
+modified or stale buffers."
+  (let ((file (denote-mcp-notes--file note)))
+    (denote-mcp-notes--with-clean-org file
+      (let* ((start (if preserve-frontmatter
+                        (denote-mcp-notes--frontmatter-end)
+                      (point-min)))
+             (old (- (point-max) start))
+             (body (concat (if (> start (point-min)) "\n" "")
+                           (string-trim content "\n+" "[ \t\n]+")
+                           "\n")))
+        (unless dry-run
+          (atomic-change-group
+            (delete-region start (point-max))
+            (goto-char start)
+            (unless (bolp) (insert "\n"))
+            (insert body)
+            (denote-mcp-common--normalize-property-drawers))
+          (save-buffer))
+        (list :status "ok" :path file :dry_run (if dry-run t :json-false)
+              :old_chars old :new_chars (length body))))))
+
+(mcpkit-register-tool 'denote_replace_body 'denote-workflow
+  :description "Replace the whole body of an Org note in one call, keeping its #+ frontmatter by default. Refuses unsaved or stale buffers; no character offsets needed."
+  :input-schema '(:type "object"
+                  :properties (:note (:type "string" :description "Note file path, denote ID, or slug")
+                               :file_or_slug (:type "string" :description "Alias of note")
+                               :content (:type "string" :description "New body")
+                               :preserve_frontmatter (:type "boolean" :description "Keep leading #+ lines (default true)")
+                               :dry_run (:type "boolean" :description "Report sizes without writing (default false)"))
+                  :required ["content"])
+  (denote-mcp-notes-replace-body
+   (or (plist-get args :note) (plist-get args :file_or_slug)
+       (user-error "Supply note or file_or_slug"))
+   (plist-get args :content)
+   :preserve-frontmatter (or (not (plist-member args :preserve_frontmatter))
+                             (eq (plist-get args :preserve_frontmatter) t))
+   :dry-run (eq (plist-get args :dry_run) t)))
+
+(mcpkit-register-tool 'denote_validate_plan 'denote-workflow
+  :description "Run every gate on an Org plan note in one call: Org lint (heading width, manual enumeration), plan structure, :DEPENDS: graph and sequence integrity. Returns errors, warnings, info, ready tasks, rounds and open questions."
+  :input-schema '(:type "object"
+                  :properties (:note (:type "string" :description "Plan file path, denote ID, or slug")
+                               :fix (:type "boolean" :description "First apply safe fixes: frontmatter spacing, inline drawers, unpinned priorities, paragraph fill (default false)"))
+                  :required ["note"])
+  (let ((file (denote-mcp-notes--file (plist-get args :note))))
+    (when (eq (plist-get args :fix) t)
+      (denote-mcp-notes--with-clean-org file
+        (denote-mcp-validate-fix-plan file)))
+    (denote-mcp-validate-plan file)))
 
 (mcpkit-register-tool 'denote_close_note 'denote-workflow
   :description "Close a plan or tracker note: answer remaining questions, set execution_status complete, close its agentic.org TODO, tag it x (renames the file). Irreversible-ish and user-visible: only call after the user explicitly confirmed completion, and pass confirmed true."

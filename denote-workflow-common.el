@@ -29,7 +29,8 @@
 (defun denote-mcp-common--normalize-frontmatter ()
   "Tidy the plan frontmatter in the current buffer.
 Ensure a `#+signature:' line follows `#+identifier:' (empty when the
-note has no sequence) and drop blank lines before `#+execution_status:'."
+note has no sequence), drop blank lines before `#+execution_status:'
+and keep one blank line between the frontmatter and the first heading."
   (save-excursion
     (goto-char (point-min))
     (when (re-search-forward "^#\\+identifier:.*\n" nil t)
@@ -40,7 +41,61 @@ note has no sequence) and drop blank lines before `#+execution_status:'."
         (while (and (not (bobp))
                     (save-excursion (forward-line -1) (looking-at-p "^[ \t]*$")))
           (forward-line -1)
-          (delete-line))))))
+          (delete-line))))
+    (goto-char (point-min))
+    (when (and (re-search-forward "^\\*+ " nil t)
+               (progn (beginning-of-line) (not (bobp)))
+               (save-excursion (forward-line -1)
+                               (not (looking-at-p "^[ \t]*$"))))
+      (insert "\n"))))
+
+(defconst denote-mcp-common--plan-skeleton
+  "* Overview
+
+* Prior Art
+
+* Goals
+
+* Design
+
+** Alternatives Considered
+
+** Selected Approach
+
+* Implementation Details
+
+* Tasks
+
+** TODO [#A] First atomic, independently verifiable task
+:PROPERTIES:
+:CUSTOM_ID: task-one
+:ACTOR: agent
+:END:
+
+- *Goal of change:*
+- *Required changes:*
+- *Verify:*
+
+** TODO [#C] Dependent verification task
+:PROPERTIES:
+:CUSTOM_ID: verify-change
+:ACTOR: agent
+:DEPENDS: task-one
+:END:
+
+- *Goal of change:*
+- *Required changes:*
+- *Verify:*
+
+* References
+
+* Assumptions
+
+* Open Questions
+
+* Feedback
+"
+  "Canonical plan body; task ordering lives in `:DEPENDS:' and priorities.")
 
 (defun denote-mcp-common--normalize-property-drawers ()
   "Fix malformed inline Org property drawers on headings.

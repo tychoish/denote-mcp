@@ -348,5 +348,84 @@ Body.
        (should-not (string-match-p "sign\\|approv" name)))
      (append (map-keys workflow-tools) (map-keys base-tools)))))
 
+(defconst test-denote-plan--depends-note
+  "#+title: Depends
+#+execution_status: proposed
+
+* Tasks
+
+** TODO [#B] First
+:PROPERTIES:
+:CUSTOM_ID: a
+:END:
+
+** TODO Second
+:PROPERTIES:
+:CUSTOM_ID: b
+:DEPENDS: a
+:END:
+
+** TODO Third
+:PROPERTIES:
+:CUSTOM_ID: c
+:DEPENDS: b, a
+:END:
+")
+
+(defmacro test-denote-plan--with-note (text &rest body)
+  "Run BODY with `file' bound to a plan note containing TEXT."
+  (declare (indent 1))
+  `(let ((file (make-temp-file "plan" nil "__agent_plan.org" ,text)))
+     (unwind-protect (progn ,@body)
+       (when-let* ((buffer (get-file-buffer file)))
+         (with-current-buffer buffer (set-buffer-modified-p nil))
+         (kill-buffer buffer))
+       (delete-file file))))
+
+(ert-deftest test-denote-workflow-plan/depends-rounds-and-ready ()
+  (test-denote-plan--with-note test-denote-plan--depends-note
+    (let ((r (denote-mcp-plan-next-tasks file)))
+      (should (equal (mapcar (lambda (x) (plist-get x :id)) (plist-get r :ready)) '("a")))
+      (should (equal (mapcar (lambda (x) (plist-get x :ids)) (plist-get r :rounds))
+                     '(("a") ("b") ("c")))))))
+
+(ert-deftest test-denote-workflow-plan/depends-cycle-terminates ()
+  (test-denote-plan--with-note
+      (string-replace ":CUSTOM_ID: a\n" ":CUSTOM_ID: a\n:DEPENDS: c\n"
+                      test-denote-plan--depends-note)
+    (should-not (plist-get (denote-mcp-plan-next-tasks file) :ready))))
+
+(ert-deftest test-denote-workflow-plan/update-syncs-priorities-without-table ()
+  (test-denote-plan--with-note test-denote-plan--depends-note
+    (denote-mcp-plan-update file :transitions '(("a" . "DONE")))
+    (with-temp-buffer
+      (insert-file-contents file)
+      (let ((text (buffer-string)))
+        (should (string-match-p "DONE \\[#A\\] First" text))
+        (should (string-match-p "\\[#B\\] Second" text))
+        (should (string-match-p "\\[#C\\] Third" text))))))
+
+(ert-deftest test-denote-workflow-plan/table-without-status-column ()
+  (test-denote-plan--with-note
+      "#+title: Legacy\n#+execution_status: proposed\n\n* Tasks\n\n** TODO One\n:PROPERTIES:\n:CUSTOM_ID: one\n:END:\n\n* Execution Plan\n\n| Task | Dependencies |\n|------+--------------|\n| [[#one][One]] | |\n"
+    (should (= (plist-get (denote-mcp-plan-update file :transitions '(("one" . "DONE")))
+                          :applied)
+               1))
+    (should (equal (mapcar (lambda (x) (plist-get x :ids))
+                           (plist-get (denote-mcp-plan-next-tasks file) :rounds))
+                   '(("one"))))))
+
+(ert-deftest test-denote-workflow-plan/render-formats-and-dblock ()
+  (test-denote-plan--with-note test-denote-plan--depends-note
+    (should (string-match-p "| 2 +| \\[\\[#b\\]\\|| 2 | \\[\\[#b\\]" (denote-mcp-plan-render file)))
+    (should (string-match-p "Round 2\n  b \\[TODO\\] <- a" (denote-mcp-plan-render file "ascii")))
+    (should (string-match-p "a --> b" (denote-mcp-plan-render file "mermaid")))
+    (should-error (denote-mcp-plan-render file "svg"))
+    (with-current-buffer (find-file-noselect file)
+      (goto-char (point-max))
+      (insert "\n#+begin: denote-plan-dag :format mermaid\n#+end:\n")
+      (org-update-all-dblocks)
+      (should (string-match-p "#\\+begin_src mermaid" (buffer-string))))))
+
 (provide 'test-denote-workflow-plan)
 ;;; test-denote-workflow-plan.el ends here

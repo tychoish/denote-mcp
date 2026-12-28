@@ -51,6 +51,57 @@
         (insert-file-contents path)
         (should (search-forward "#+execution_status: proposed" nil t))))))
 
+(ert-deftest test-denote-notes/create-plan-in-sequence-frontmatter-and-keywords ()
+  (test-denote-notes--with-dir
+    (let ((path (plist-get (test-denote-notes--call
+                            "denote_create_typed_note" :title "Seq plan" :type "plan"
+                            :keywords (vector "emacs" "plan") :sequence_or_parent "7"
+                            :content "* Overview\n")
+                           :path)))
+      (should (equal (sort (denote-retrieve-filename-keywords-as-list path) #'string<)
+                     '("agent" "emacs" "plan")))
+      (with-temp-buffer
+        (insert-file-contents path)
+        (should (string-match-p "^#\\+signature: +7\n#\\+execution_status:" (buffer-string)))
+        (should (string-match-p "^#\\+finished:\n\n\\* Overview" (buffer-string)))))))
+
+(ert-deftest test-denote-notes/create-plan-skeleton ()
+  (test-denote-notes--with-dir
+    (let ((path (plist-get (test-denote-notes--call
+                            "denote_create_typed_note" :title "Skeleton" :type "plan"
+                            :include_skeleton t)
+                           :path)))
+      (with-temp-buffer
+        (insert-file-contents path)
+        (should (string-match-p "^#\\+finished:\n\n\\* Overview" (buffer-string)))
+        (should (search-forward ":DEPENDS: task-one" nil t))
+        (should-not (string-match-p "Execution Plan\\|Rounds:" (buffer-string)))))))
+
+(ert-deftest test-denote-notes/replace-body-and-scoped-verify ()
+  (test-denote-notes--with-dir
+    (let* ((path (plist-get (test-denote-notes--call
+                             "denote_create_typed_note" :title "Body" :type "plan"
+                             :sequence_or_parent "7a" :content "old body\n")
+                            :path)))
+      (test-denote-notes--call "denote_replace_body" :note path :content "* New\n" :dry_run t)
+      (with-temp-buffer
+        (insert-file-contents path)
+        (should (search-forward "old body" nil t)))
+      (test-denote-notes--call "denote_replace_body" :note path :content "* New\n")
+      (with-temp-buffer
+        (insert-file-contents path)
+        (should (string-match-p "^#\\+finished:\n\n\\* New\n\\'" (buffer-string)))
+        (should-not (string-match-p "old body" (buffer-string))))
+      (with-current-buffer (find-file-noselect path)
+        (goto-char (point-max))
+        (insert "unsaved"))
+      (should-error (test-denote-notes--call "denote_replace_body" :note path :content "x"))
+      (with-current-buffer (find-file-noselect path)
+        (set-buffer-modified-p nil))
+      (let ((result (denote-mcp--verify-note path nil)))
+        (should (eq (plist-get result :valid) :json-false))
+        (should (= (plist-get result :sequenced_count) 1))))))
+
 (ert-deftest test-denote-notes/create-report-no-capture ()
   (test-denote-notes--with-dir
     (let ((res (test-denote-notes--call "denote_create_typed_note" :title "A report" :type "report"

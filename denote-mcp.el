@@ -1468,14 +1468,37 @@ filtered count and BASE-DEPTH is the depth offset for relative depth."
                           shown))))
            (error (funcall done (error-message-string e) nil))))))))
 
+(defun denote-mcp--verify-note (target fix)
+  "Check the sequence integrity of the single note TARGET.
+Sync its frontmatter to its file name when FIX is non-nil."
+  (let* ((path (or (denote-mcp--find-file target)
+                   (user-error "Note not found: %s" target)))
+         (changes (and fix (denote-mcp--sync-frontmatter path)))
+         (note (denote-mcp--note-from-path path))
+         (seq (and note (denote-mcp--note-seq note)))
+         (parent (and seq (denote-mcp--with-scheme (denote-mcp--parent-sequence seq))))
+         (missing (and parent (not (member parent (denote-mcp--sequences))))))
+    (list :valid (if missing :json-false t)
+          :sequenced_count (if seq 1 0)
+          :missing_parents (if missing
+                               (vector (format "Missing parent sequence: %s (implied by %s)"
+                                               parent seq))
+                             [])
+          :frontmatter_changes (vconcat changes)
+          :sequences (if seq (vector seq) []))))
+
 ;; 16. denote_verify
 (mcpkit-register-tool 'denote_verify 'denote
   :blocking t
   :description "Validate sequence integrity, check for missing parent stubs, and report all sequences. Also repairs frontmatter that disagrees with file names unless fix_frontmatter is false."
   :input-schema '(:type "object"
                   :properties (:quiet (:type "boolean" :description "If true, skip full sequence list")
-                               :fix_frontmatter (:type "boolean" :description "Sync frontmatter to file names (default true)"))
+                               :fix_frontmatter (:type "boolean" :description "Sync frontmatter to file names (default true)")
+                               :note (:type "string" :description "Check only this note (path, ID or slug) and its direct parent")
+                               :file (:type "string" :description "Alias of note"))
                   :required [])
+  (if-let* ((target (or (plist-get args :note) (plist-get args :file))))
+      (denote-mcp--verify-note target (denote-mcp--arg-bool args :fix_frontmatter t))
   (let* ((changes (when (denote-mcp--arg-bool args :fix_frontmatter t)
                     (denote-mcp--sync-frontmatter)))
          (seqs (sort (denote-mcp--sequences) #'string<))
@@ -1493,7 +1516,7 @@ filtered count and BASE-DEPTH is the depth offset for relative depth."
           :sequenced_count (length seqs)
           :missing_parents (vconcat (nreverse (delete-dups missing)))
           :frontmatter_changes (vconcat changes)
-          :sequences (if (plist-get args :quiet) [] (vconcat seqs)))))
+          :sequences (if (plist-get args :quiet) [] (vconcat seqs))))))
 
 ;; 17. denote_link_string
 (mcpkit-register-tool 'denote_link_string 'denote
