@@ -3,7 +3,7 @@
 ;; Author: Sam Kleinman <sam@tychoish.com>
 ;; Maintainer: Sam Kleinman <sam@tychoish.com>
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "29.1") (mcpkit "0.1.0") (denote "4.0.0") (denote-sequence "0.3.0") (denote-org "0.3.0") (denote-convert "0.1.0") (denote-sync "0.2.0") (sprite "0.1.0"))
+;; Package-Requires: ((emacs "29.1") (mcpkit "0.1.0") (denote "4.0.0") (denote-sequence "0.3.0") (denote-org "0.3.0") (denote-tree "0.1.0") (denote-convert "0.1.0") (denote-sync "0.2.0") (sprite "0.1.0"))
 ;; Homepage: https://github.com/tychoish/denote-mcp
 ;; Keywords: tools, mcp, denote, notes
 
@@ -32,6 +32,7 @@
 (require 'denote)
 (require 'denote-sequence)
 (require 'denote-org)
+(require 'denote-tree)
 
 (defvar mdwn-install-grammars)
 (defvar denote-convert-after-conversion-functions)
@@ -557,68 +558,26 @@ If SEQ is nil or empty, removes any existing signature."
        (denote-rename-file-using-front-matter path)
        (buffer-file-name)))))
 
-(defvar denote-file-has-backlinks-function)
-
 (defun denote-mcp--set-identifier (file new-id)
   "Change FILE's #+identifier: to NEW-ID (YYYYMMDDTHHMMSS) and rename.
-The caller rewrites links afterwards, so denote's backlink guard is disabled."
-  (let ((path (denote-mcp--find-file file)))
+Delegates to `denote-tree--set-identifier'."
+  (let ((path (denote-mcp--find-file file))
+        (denote-directory (denote-mcp-get-directory)))
     (unless (and path (file-exists-p path))
       (error "File not found: %s" file))
-    (unless (string-match-p "\\`[0-9]\\{8\\}T[0-9]\\{6\\}\\'" new-id)
-      (user-error "Invalid identifier format (expected YYYYMMDDTHHMMSS): %s" new-id))
-    (let* ((time (encode-time (parse-time-string
-                               (format "%s-%s-%sT%s:%s:%s"
-                                       (substring new-id 0 4) (substring new-id 4 6) (substring new-id 6 8)
-                                       (substring new-id 9 11) (substring new-id 11 13) (substring new-id 13 15)))))
-           (date-str (format-time-string "[%Y-%m-%d %a %H:%M]" time)))
-      (denote-mcp-mutating
-       ;; `denote--file-has-backlinks-p' guarded older denote; newer denote
-       ;; reads `denote-file-has-backlinks-function'.
-       (let ((denote-file-has-backlinks-function #'ignore))
-         (cl-letf (((symbol-function 'denote--file-has-backlinks-p) (lambda (&rest _) nil)))
-           (denote-mcp--with-visited path
-             (goto-char (point-min))
-             (if (re-search-forward "^#\\+identifier:.*$" nil t)
-                 (replace-match (concat "#+identifier: " new-id))
-               (error "No #+identifier: found in %s" path))
-             (goto-char (point-min))
-             (when (re-search-forward "^#\\+date:.*$" nil t)
-               (replace-match (concat "#+date:       " date-str)))
-             (save-buffer)
-             (denote-rename-file-using-front-matter path)
-             (buffer-file-name))))))))
+    (denote-mcp-mutating
+      (denote-tree--set-identifier path new-id))))
 
 (defun denote-mcp--files-containing (string files)
   "Return the members of FILES whose contents include the fixed STRING.
-One `grep -F' process is used when available; otherwise FILES are read into a
-single reused buffer."
-  (if-let* ((grep (and files (executable-find "grep"))))
-      (with-temp-buffer
-        (let ((default-directory (denote-mcp-get-directory)))
-          ;; Chunk the arguments to stay below ARG_MAX on huge trees.
-          (dolist (chunk (seq-partition files 400))
-            (apply #'process-file grep nil t nil "-lFZ" "-e" string "--" chunk)))
-        (split-string (buffer-string) "\0" t))
-    (with-temp-buffer
-      (let ((file-name-handler-alist nil)
-            (coding-system-for-read 'utf-8-unix)
-            (inhibit-modification-hooks t))
-        (seq-filter (lambda (f)
-                      (erase-buffer)
-                      (insert-file-contents f)
-                      (goto-char (point-min))
-                      (search-forward string nil t))
-                    files)))))
+Delegates to `denote-tree--files-containing'."
+  (let ((denote-directory (denote-mcp-get-directory)))
+    (denote-tree--files-containing string files)))
 
 (defun denote-mcp--git-grep-files (string dir)
-  "Return absolute paths of files tracked by the git repo around DIR with STRING."
-  (when-let* ((root (locate-dominating-file dir ".git"))
-              (default-directory root))
-    (with-temp-buffer
-      (when (zerop (process-file "git" nil '(t nil) nil "grep" "-lFz" "-e" string))
-        (mapcar (lambda (f) (expand-file-name f root))
-                (split-string (buffer-string) "\0" t))))))
+  "Return absolute paths of files tracked by the git repo around DIR with STRING.
+Delegates to `denote-tree--git-grep-files'."
+  (denote-tree--git-grep-files string dir))
 
 (defun denote-mcp--files-containing-async (string files callback)
   "Asynchronously find members of FILES whose contents include fixed STRING.
@@ -678,21 +637,9 @@ Calls CALLBACK with (ERR FILES)."
 
 (defun denote-mcp--apply-link-replacements (old-id new-id target-files)
   "Replace occurrences of OLD-ID with NEW-ID in TARGET-FILES.
-Visits only TARGET-FILES, saves modified buffers, and returns replacement count."
-  (let ((count 0))
-    (denote-mcp-mutating
-     (dolist (path target-files)
-       (when (file-exists-p path)
-         (denote-mcp--with-visited path
-           (goto-char (point-min))
-           (while (search-forward old-id nil t)
-             (replace-match new-id t t)
-             (cl-incf count))
-           (when (buffer-modified-p)
-             (when (derived-mode-p 'org-mode)
-               (ignore-errors (org-element-cache-reset)))
-             (save-buffer))))))
-    count))
+Delegates to `denote-tree--apply-link-replacements' and drops the cache."
+  (denote-mcp-mutating
+    (denote-tree--apply-link-replacements old-id new-id target-files)))
 
 (defun denote-mcp--replace-links (old-id new-id &optional files)
   "Replace occurrences of OLD-ID with NEW-ID across denote files.
@@ -1657,6 +1604,21 @@ REPO-SCOPE includes tracked files in the surrounding Git repository."
               (when err (record-failure "notes-search" err))
               (search-repo matches)))))))))
 
+;;;###autoload
+(defun denote-mcp-redate (file-or-slug new-id &optional repo-scope)
+  "Backdate FILE-OR-SLUG's identifier to NEW-ID and rewrite links.
+Delegates to `denote-tree-redate' and translates the result keys for
+MCP callers."
+  (let ((file (denote-mcp--find-file file-or-slug))
+        (denote-directory (denote-mcp-get-directory)))
+    (unless file (error "Note not found for: %s" file-or-slug))
+    (let ((res (denote-mcp-mutating
+                 (denote-tree-redate file new-id repo-scope))))
+      (list :new_path (plist-get res :new-path)
+            :old_identifier (plist-get res :old-identifier)
+            :new_identifier (plist-get res :new-identifier)
+            :links_updated (plist-get res :links-updated)))))
+
 ;; 19. denote_redate
 (mcpkit-register-tool 'denote_redate 'denote
   :async t
@@ -1941,39 +1903,15 @@ Returns up to TOP-N (default 5) compact plists; VERBOSE adds `:path' and
                              (denote-mcp--arg-bool args :verbose nil)))
 
 ;; 21. denote_find_authorship
+;;;###autoload
 (defun denote-mcp-find-authorship (phrase &optional pathspecs show)
   "Return the earliest commit, across all refs, that introduced PHRASE.
-PATHSPECS limit the search; SHOW adds the matching diff lines.  The search
-runs in the git repository containing the denote directory."
-  (let* ((dir (denote-mcp-get-directory))
-         (default-directory (or (locate-dominating-file dir ".git") dir))
-         (specs (or pathspecs '("."))))
-    (unless (executable-find "git") (error "Git is not available"))
-    (let ((commit
-           (with-temp-buffer
-             (apply #'process-file "git" nil '(t nil) nil
-                    "log" "--all" "--reverse" "-S" phrase "--format=%H" "--" specs)
-             (goto-char (point-min))
-             (buffer-substring (point) (line-end-position)))))
-      (if (string-empty-p commit)
-          (list :found :json-false :phrase phrase)
-        (let ((info (with-temp-buffer
-                      (process-file "git" nil t nil "log" "-1" "--date=iso-strict"
-                                    "--format=%ad%x00%s" commit)
-                      (split-string (string-trim-right (buffer-string)) "\0"))))
-          (append
-           (list :found t :commit commit :date (car info) :subject (cadr info))
-           (when show
-             (list :excerpt
-                   (with-temp-buffer
-                     (apply #'process-file "git" nil t nil "show" commit "--" specs)
-                     (let (lines)
-                       (goto-char (point-min))
-                       (while (not (eobp))
-                         (let ((line (buffer-substring (point) (line-end-position))))
-                           (when (string-search phrase line) (push line lines)))
-                         (forward-line 1))
-                       (mapconcat #'identity (seq-take (nreverse lines) 20) "\n")))))))))))
+PATHSPECS limit the search; SHOW adds the matching diff lines.  Delegates
+to `denote-tree-find-authorship'."
+  (let ((denote-directory (denote-mcp-get-directory)))
+    (if-let* ((hit (denote-tree-find-authorship phrase pathspecs show)))
+        (append (list :found t) hit)
+      (list :found :json-false :phrase phrase))))
 
 (defun denote-mcp--find-authorship-async (phrase pathspecs show done)
   "Asynchronously find the earliest commit introducing PHRASE.

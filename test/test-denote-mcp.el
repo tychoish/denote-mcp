@@ -1178,6 +1178,31 @@ Returns (ERR . RESULT)."
         (insert-file-contents other)
         (should (string-search "[[denote:20250505T050505]" (buffer-string)))))))
 
+(ert-deftest test-denote-mcp/redate-sync-api ()
+  "`denote-mcp-redate' synchronously renames and rewrites note and repo links."
+  (skip-unless (executable-find "git"))
+  (test-mcpkit--with-temp-denote
+    (let* ((default-directory temp-dir)
+           (target (test-denote-mcp--note "Origin Target" :date "2026-01-01"))
+           (old-id (plist-get (test-denote-mcp--call "denote_get_metadata" :file_or_slug target) :id))
+           (linker (test-denote-mcp--note "Linker" :date "2026-01-02"
+                                          :content (format "See [[denote:%s][Origin]]\n" old-id)))
+           (tracked (expand-file-name "README.org" temp-dir)))
+      (with-temp-file tracked (insert (format "Ref [[denote:%s]]\n" old-id)))
+      (process-file "git" nil nil nil "init" "-q")
+      (process-file "git" nil nil nil "add" "README.org")
+      (should-error (denote-mcp-redate "does-not-exist" "20250101T000000"))
+      (let ((res (denote-mcp-redate target "20250203T040506" t)))
+        (should (equal (plist-get res :old_identifier) old-id))
+        (should (equal (plist-get res :new_identifier) "20250203T040506"))
+        (should (file-exists-p (plist-get res :new_path)))
+        (should-not (file-exists-p target))
+        (should (= (plist-get res :links_updated) 2)))
+      (dolist (path (list linker tracked))
+        (with-temp-buffer
+          (insert-file-contents path)
+          (should (string-search "[[denote:20250203T040506]" (buffer-string))))))))
+
 ;;; Authorship search
 
 (ert-deftest test-denote-mcp/find-authorship-earliest-commit ()
