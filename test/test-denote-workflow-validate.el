@@ -69,6 +69,41 @@
                       "dependency-cycle" "manual-heading-enumeration"))
         (should (member rule rules))))))
 
+(ert-deftest test-denote-workflow-validate/fix-is-safe-and-idempotent ()
+  (test-denote-validate--with-file
+      "#+title: Fix
+#+identifier: 20260101T000000
+#+signature:
+
+#+execution_status: proposed
+* Tasks
+
+** TODO [#C] First :PROPERTIES: :CUSTOM_ID: a :END:
+
+A long paragraph that goes well past the fill column so that filling has something real to wrap here.
+
+#+begin_src text
+a source line that is also deliberately much longer than the fill column and must not be wrapped at all
+#+end_src
+
+** TODO [#C] Second
+:PROPERTIES:
+:CUSTOM_ID: b
+:DEPENDS: a
+:END:
+"
+    (denote-mcp-validate-fix-plan file)
+    (let ((fixed (with-temp-buffer (insert-file-contents file) (buffer-string))))
+      (dolist (rule '("frontmatter-blank-line" "first-heading-spacing"))
+        (should-not (member rule (test-denote-validate--rules file))))
+      (should (string-match-p "TODO \\[#A\\] First\n:PROPERTIES:" fixed))
+      (should (string-match-p "much longer than the fill column and must not be wrapped at all" fixed))
+      (should (seq-every-p (lambda (line)
+                             (or (< (length line) 80) (string-prefix-p "a source" line)))
+                           (split-string fixed "\n")))
+      (denote-mcp-validate-fix-plan file)
+      (should (equal fixed (with-temp-buffer (insert-file-contents file) (buffer-string)))))))
+
 (ert-deftest test-denote-workflow-validate/example-plan-passes ()
   (let ((example (expand-file-name
                   "~/garen/robots/skills/design/examples/denote-plan.org")))

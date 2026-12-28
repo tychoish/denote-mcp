@@ -1495,5 +1495,28 @@ Returns (ERR . RESULT)."
           (should-not (directory-files tmp nil "\\`[^.]")))
       (delete-directory tmp t))))
 
+(ert-deftest test-denote-mcp/tools-accept-note-alias ()
+  (test-mcpkit--with-temp-denote
+    (let ((path (expand-file-name "20260101T120000--alias__test.org" denote-directory)))
+      (write-region "#+title: Alias\n#+identifier: 20260101T120000\n\nbody\n" nil path)
+      (maphash (lambda (name tool)
+                 (let ((properties (plist-get (mcpkit-tool-input-schema tool) :properties)))
+                   (when (or (plist-member properties :file_or_slug)
+                             (plist-member properties :target_slug))
+                     (should (or (plist-member properties :note) (not name))))))
+               (mcpkit-service-tools denote-mcp-service))
+      (dolist (args (list (list :note path) (list :file_or_slug path)))
+        (let (outcome)
+          (funcall (mcpkit-tool-handler
+                    (gethash "denote_get_metadata" (mcpkit-service-tools denote-mcp-service)))
+                   args (lambda (err result) (setq outcome (cons err result))))
+          (should-not (car outcome))
+          (should (cdr outcome))))
+      (let (outcome)
+        (funcall (mcpkit-tool-handler
+                  (gethash "denote_get_metadata" (mcpkit-service-tools denote-mcp-service)))
+                 nil (lambda (err _) (setq outcome err)))
+        (should (string-match-p "Supply note" outcome))))))
+
 (provide 'test-denote-mcp)
 ;;; test-denote-mcp.el ends here

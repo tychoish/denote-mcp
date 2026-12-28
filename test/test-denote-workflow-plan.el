@@ -427,5 +427,24 @@ Body.
       (org-update-all-dblocks)
       (should (string-match-p "#\\+begin_src mermaid" (buffer-string))))))
 
+(ert-deftest test-denote-workflow-plan/failed-update-changes-nothing ()
+  (test-denote-plan--with-note test-denote-plan--depends-note
+    (should-error (denote-mcp-plan-update
+                   file :transitions '(("a" . "DONE"))
+                   :notes '(("no such heading" . "text"))))
+    (with-current-buffer (find-file-noselect file)
+      (should-not (buffer-modified-p))
+      (should (equal (buffer-string) test-denote-plan--depends-note)))))
+
+(ert-deftest test-denote-workflow-plan/transition-log-is-saved ()
+  (let ((org-todo-keywords '((sequence "TODO" "|" "DONE(d!)")))
+        (org-log-into-drawer t))
+    (test-denote-plan--with-note test-denote-plan--depends-note
+      (denote-mcp-plan-update file :transitions '(("a" . "DONE")))
+      (should-not (memq 'org-add-log-note (default-value 'post-command-hook)))
+      (with-current-buffer (find-file-noselect file)
+        (should-not (buffer-modified-p))
+        (should (string-match-p "State \"DONE\"" (buffer-string)))))))
+
 (provide 'test-denote-workflow-plan)
 ;;; test-denote-workflow-plan.el ends here

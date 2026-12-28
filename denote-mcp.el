@@ -2001,6 +2001,39 @@ DONE with (ERR RESULT)."
                                      (eq t (plist-get args :show))
                                      done))
 
+;;; `note' as the common name for a note argument
+
+(defun denote-mcp--alias-note (tool key)
+  "Let TOOL accept `note' wherever it takes the note argument KEY."
+  (let* ((schema (mcpkit-tool-input-schema tool))
+         (properties (plist-get schema :properties))
+         (required (append (plist-get schema :required) nil))
+         (name (substring (symbol-name key) 1))
+         (needed (member name required))
+         (handler (mcpkit-tool-handler tool)))
+    (when (and (plist-member properties key)
+               (not (plist-member properties :note)))
+      (setf (mcpkit-tool-input-schema tool)
+            (plist-put
+             (plist-put (copy-sequence schema) :properties
+                        (append properties
+                                (list :note (list :type "string"
+                                                  :description (concat "Alias of " name)))))
+             :required (vconcat (remove name required)))
+            (mcpkit-tool-handler tool)
+            (lambda (args done)
+              (let ((value (or (plist-get args key) (plist-get args :note))))
+                (cond
+                 (value (funcall handler (plist-put (copy-sequence args) key value) done))
+                 ((and needed (not (plist-get args :files)))
+                  (funcall done (format "Supply note or %s" name) nil))
+                 (t (funcall handler args done)))))))))
+
+(maphash (lambda (_ tool)
+           (denote-mcp--alias-note tool :file_or_slug)
+           (denote-mcp--alias-note tool :target_slug))
+         (mcpkit-service-tools denote-mcp-service))
+
 ;;;###autoload
 (defun denote-mcp-register ()
   "Ensure `denote-mcp-service' is registered in `mcpkit-registry' and return it.

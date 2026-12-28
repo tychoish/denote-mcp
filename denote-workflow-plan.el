@@ -184,6 +184,18 @@ One scan of the buffer, so any number of lookups costs a single parse."
      nil 'file)
     tbl))
 
+(declare-function org-add-log-note "org" (&optional purpose))
+
+(defun denote-mcp-plan--flush-log ()
+  "Store any state-change log Org queued for the next command.
+A tool call has no next command, so a queued note would otherwise land
+in the buffer after it was saved."
+  (when (memq 'org-add-log-note (default-value 'post-command-hook))
+    (setq org-log-note-how 'time)
+    (save-window-excursion
+      (save-current-buffer
+        (org-add-log-note)))))
+
 (defun denote-mcp-plan--apply-transitions (transitions)
   "Apply TRANSITIONS, a list of (ID . STATUS), to task headings.
 Every id is resolved before any heading changes, so a typo cannot leave
@@ -196,7 +208,8 @@ cells from the headings afterwards.  Return the number applied."
     (let ((mark-active nil))
       (dolist (tr transitions)
         (goto-char (map-elt tbl (car tr)))
-        (org-todo (cdr tr))))
+        (org-todo (cdr tr))
+        (denote-mcp-plan--flush-log)))
     (ignore-errors (org-update-statistics-cookies t))
     (denote-mcp-plan--sync-table transitions)
     (length transitions)))
@@ -291,10 +304,14 @@ not tasks."
   (member "plan" (denote-retrieve-filename-keywords-as-list file)))
 
 (cl-defun denote-mcp-plan-update
-    (file &key transitions execution-status decisions answers notes mark-executed)
+    (file &key before transitions execution-status decisions answers notes
+          mark-executed)
   "Apply any combination of mutations to FILE with one visit and one save.
 This is the primitive behind the `write_plan_update' MCP tool.  Order:
-TRANSITIONS, NOTES, DECISIONS, ANSWERS, EXECUTION-STATUS.
+BEFORE, TRANSITIONS, NOTES, DECISIONS, ANSWERS, EXECUTION-STATUS.
+The mutations are all or nothing: an error leaves the note unchanged.
+
+BEFORE: function of no arguments editing the note first.
 
 TRANSITIONS: list of (ID . STATUS), see
 `denote-mcp-plan--apply-transitions'.
@@ -309,20 +326,23 @@ done.
 Return a plist (:file :applied :total :open :all-done :marked)."
   (let (applied counts marked path)
     (with-current-buffer (find-file-noselect file)
-      (denote-mcp-plan--fix-drawers-maybe)
-      (when transitions
-        (setq applied (denote-mcp-plan--apply-transitions transitions)))
-      (dolist (n notes)
-        (denote-mcp-plan--append-note-here (car n) (cdr n)))
-      (dolist (d decisions)
-        (apply #'denote-mcp-plan--add-decision-here d))
-      (dolist (a answers)
-        (apply #'denote-mcp-common--answer-here a))
-      (when execution-status
-        (denote-mcp-plan--set-execution-status-here execution-status))
-      (when (and buffer-file-name (denote-mcp-plan--plan-p buffer-file-name))
-        (denote-mcp-plan--sync-priorities))
-      (setq counts (denote-mcp-plan--count-tasks))
+      (atomic-change-group
+        (cl-letf (((symbol-function 'save-buffer) #'ignore))
+          (when before (funcall before))
+          (denote-mcp-plan--fix-drawers-maybe)
+          (when transitions
+            (setq applied (denote-mcp-plan--apply-transitions transitions)))
+          (dolist (n notes)
+            (denote-mcp-plan--append-note-here (car n) (cdr n)))
+          (dolist (d decisions)
+            (apply #'denote-mcp-plan--add-decision-here d))
+          (dolist (a answers)
+            (apply #'denote-mcp-common--answer-here a))
+          (when execution-status
+            (denote-mcp-plan--set-execution-status-here execution-status))
+          (when (and buffer-file-name (denote-mcp-plan--plan-p buffer-file-name))
+            (denote-mcp-plan--sync-priorities))
+          (setq counts (denote-mcp-plan--count-tasks))))
       (when (buffer-modified-p)
         (let ((save-silently t)) (save-buffer)))
       (setq path (buffer-file-name)))
@@ -591,7 +611,8 @@ Reads `:title', `:id', `:optional', `:default', `:tagged-question', and
 (defun denote-mcp-plan--log-question-resolution (note)
   "Transition the heading at point to \"ANSWERED\" and log NOTE in :LOGBOOK:."
   (save-excursion
-    (let ((mark-active nil))
+    (let ((mark-active nil)
+          (org-inhibit-logging t))
       (org-todo "ANSWERED"))
     (save-restriction
       (org-narrow-to-subtree)

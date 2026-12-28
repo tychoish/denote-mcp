@@ -207,12 +207,16 @@ signature is assigned as given)."
                                :mark_executed (:type "boolean" :description "Tag x when all plan tasks are done (default false)"))
                   :required ["note"])
   (let* ((file (denote-mcp-notes--file (plist-get args :note)))
-         (added (denote-mcp-notes--add-tasks file (denote-mcp--list (plist-get args :add_tasks)))))
-    (dolist (r (denote-mcp--list (plist-get args :results)))
-      (denote-mcp-tracker-append-result file (plist-get r :id) (plist-get r :text) (plist-get r :label)))
+         (added nil))
     (let ((result
            (denote-mcp-plan-update
             file
+            :before (lambda ()
+                      (setq added (denote-mcp-notes--add-tasks
+                                   file (denote-mcp--list (plist-get args :add_tasks))))
+                      (dolist (r (denote-mcp--list (plist-get args :results)))
+                        (denote-mcp-tracker-append-result
+                         file (plist-get r :id) (plist-get r :text) (plist-get r :label))))
             :transitions (mapcar (lambda (tr) (cons (plist-get tr :id) (plist-get tr :status)))
                                  (denote-mcp--list (plist-get args :transitions)))
             :notes (mapcar (lambda (n) (cons (plist-get n :heading) (plist-get n :text)))

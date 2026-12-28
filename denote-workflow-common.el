@@ -211,7 +211,8 @@ transition and answer in its :LOGBOOK: drawer.  Does not save."
         (error "Question heading %S not found" question-title))
       (goto-char found)
       (org-back-to-heading t)
-      (org-todo state)
+      (let ((org-inhibit-logging t))
+        (org-todo state))
       (let ((log-entry (format "- State \"%-12s\" from \"QUESTION\"   %s \\\\\n  %s\n"
                                state (format-time-string "[%Y-%m-%d %a %H:%M]")
                                answer-text)))
