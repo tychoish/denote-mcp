@@ -420,8 +420,31 @@ Returns (ERR . RESULT)."
           (should (vectorp content))
           (should (> (length content) 0)))))))
 
+(defun test-denote-mcp--ensure-markdown-grammars ()
+  "Ensure `markdown' and `markdown-inline' tree-sitter grammars via `treesit-auto'."
+  (require 'treesit)
+  (require 'treesit-auto)
+  (let* ((source-alist (treesit-auto--build-treesit-source-alist))
+         (md-entry (assq 'markdown source-alist))
+         (inline-entry (when md-entry
+                         (list 'markdown-inline
+                               (nth 1 md-entry)
+                               (nth 2 md-entry)
+                               "tree-sitter-markdown-inline/src")))
+         (treesit-language-source-alist
+          (append (delq nil (list md-entry inline-entry))
+                  source-alist)))
+    (unless md-entry
+      (error "treesit-auto has no recipe for `markdown'"))
+    (dolist (lang '(markdown markdown-inline))
+      (unless (treesit-language-available-p lang)
+        (treesit-install-language-grammar lang))
+      (unless (treesit-language-available-p lang)
+        (error "Failed to install tree-sitter grammar: %s" lang)))))
+
 (ert-deftest test-denote-mcp/convert-markdown-to-org ()
   "Convert metadata and body, preserving the source identifier and signature."
+  (test-denote-mcp--ensure-markdown-grammars)
   (test-mcpkit--with-temp-denote
     (let* ((path (expand-file-name "20260101T120000==1a--sample__test.md" denote-directory))
            (new (concat (file-name-sans-extension path) ".org"))
