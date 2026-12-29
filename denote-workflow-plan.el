@@ -42,7 +42,7 @@ Point is left undefined; search always starts from `point-min'."
   (save-excursion
     (goto-char (point-min))
     (let (table-bounds)
-      (org-map-entries
+      (denote-workflow-common-map-entries
        (lambda ()
          (when (and (not table-bounds)
                     (equal (org-get-heading t t t t) "Execution Plan"))
@@ -88,7 +88,7 @@ HEADING-TARGET may be a string heading title or a regexp.
 Operates on the current buffer without saving."
   (save-excursion
     (let (found)
-      (org-map-entries
+      (denote-workflow-common-map-entries
        (lambda ()
          (when (and (not found)
                     (let ((title (org-get-heading t t t t))
@@ -167,7 +167,7 @@ Returns the absolute file path."
 (defun denote-workflow-plan--fix-drawers-maybe ()
   "Normalize inline property drawers, but only when one is present."
   (let ((found nil))
-    (org-map-entries
+    (denote-workflow-common-map-entries
      (lambda ()
        (when (and (not found)
                   (member "END" (org-get-tags nil t))
@@ -181,7 +181,7 @@ Returns the absolute file path."
   "Return a hash of :CUSTOM_ID:/:ID: value -> marker at its heading.
 One scan of the buffer, so any number of lookups costs a single parse."
   (let ((tbl (make-hash-table :test #'equal)))
-    (org-map-entries
+    (denote-workflow-common-map-entries
      (lambda ()
        (when-let* ((id (or (org-entry-get (point) "CUSTOM_ID")
                            (org-entry-get (point) "ID"))))
@@ -253,7 +253,7 @@ link back to a changed task never overwrites that row.  Uses native
 (defun denote-workflow-plan--find-top-heading (title)
   "Return position of the first level-1 heading matching TITLE, or nil."
   (let (pos)
-    (org-map-entries
+    (denote-workflow-common-map-entries
      (lambda ()
        (when (and (not pos)
                   (= (org-current-level) 1)
@@ -305,7 +305,7 @@ Works on plans and trackers alike.  Returns the absolute file path."
 Question headings (QUESTION, ANSWERED, IGNORED or tagged :question:) are
 not tasks."
   (let ((total 0) (open 0))
-    (org-map-entries
+    (denote-workflow-common-map-entries
      (lambda ()
        (when-let* ((kw (org-get-todo-state)))
          (unless (or (member kw '("QUESTION" "ANSWERED" "IGNORED"))
@@ -411,7 +411,7 @@ table supplies order and dependencies.  Keys: :source (`properties' or
         (tasks nil)
         (declared nil))
     (org-with-wide-buffer
-     (org-map-entries
+     (denote-workflow-common-map-entries
       (lambda ()
         (when-let* ((id (or (org-entry-get (point) "CUSTOM_ID")
                             (org-entry-get (point) "ID"))))
@@ -649,7 +649,7 @@ Each plist contains `:title', `:id', `:optional', `:default',
       (save-restriction
         (widen)
         (let ((questions nil))
-          (org-map-entries
+          (denote-workflow-common-map-entries
            (lambda ()
              (when (equal (org-get-todo-state) "QUESTION")
                (push (denote-workflow-plan--question-metadata) questions)))
@@ -694,7 +694,7 @@ Saves FILE if modified and returns `(:accepted N :remaining M :file PATH)'."
         (widen)
         (let ((accepted 0)
               (remaining 0))
-          (org-map-entries
+          (denote-workflow-common-map-entries
            (lambda ()
              (when (equal (org-get-todo-state) "QUESTION")
                (let* ((meta (denote-workflow-plan--question-metadata))
@@ -722,7 +722,7 @@ Saves FILE if modified and returns `(:accepted N :remaining M :file PATH)'."
 (defun denote-workflow-plan-sweep-open-questions (file)
   "Move any remaining open QUESTION or IGNORED headings in FILE to ANSWERED."
   (with-current-buffer (find-file-noselect file)
-    (org-map-entries
+    (denote-workflow-common-map-entries
      (lambda ()
        (when (member (org-get-todo-state) '("QUESTION" "IGNORED"))
          (denote-workflow-plan--log-question-resolution

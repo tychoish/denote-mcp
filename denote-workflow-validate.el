@@ -36,7 +36,7 @@
 
 (defun denote-workflow-validate--headings ()
   "Return a plist per heading of the current buffer, in document order."
-  (org-map-entries
+  (denote-workflow-common-map-entries
    (lambda ()
      (list :pos (point)
            :level (org-current-level)
@@ -60,7 +60,7 @@
                  "Blank line before #+execution_status:" (point))
                 findings)))
       (let (first-heading)
-        (org-map-entries
+        (denote-workflow-common-map-entries
          (lambda ()
            (unless first-heading (setq first-heading (point))))
          nil 'file)

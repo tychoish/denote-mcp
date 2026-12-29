@@ -298,7 +298,7 @@ MARK-EXECUTED tags the note `x' and renames the file when non-nil."
          (failed nil))
     (denote-workflow-notes--with-clean-org file
       (when (not resolve-questions)
-        (org-map-entries
+        (denote-workflow-common-map-entries
          (lambda ()
            (when (member (org-get-todo-state) '("QUESTION" "IGNORED"))
              (user-error "Answer unresolved questions before closeout")))
@@ -494,7 +494,7 @@ modified or stale buffers."
        (save-restriction
          (widen)
          (let (tasks-position)
-           (org-map-entries
+           (denote-workflow-common-map-entries
             (lambda ()
               (when (and (= (org-current-level) 1)
                          (equal (org-get-heading t t t t) "Tasks"))

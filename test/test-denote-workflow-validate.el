@@ -112,5 +112,72 @@ a source line that is also deliberately much longer than the fill column and mus
         (with-temp-buffer (insert-file-contents example) (buffer-string))
       (should-not (test-denote-validate--rules file)))))
 
+(ert-deftest test-denote-workflow-validate/ignores-global-agenda-skip-function ()
+  (let ((org-agenda-skip-function-global
+         (lambda ()
+           (when (member "EPIC" (org-get-tags nil t))
+             (save-excursion (org-end-of-subtree t t))))))
+    (test-denote-validate--with-file
+        "#+title: Epic Plan
+#+identifier: 20260101T000000
+#+signature:
+#+execution_status: proposed
+#+created_at: [2026-01-01 Thu 00:00]
+#+started:
+#+finished:
+
+* Overview
+Overview.
+
+* Prior Art
+Prior art.
+
+* Goals
+Goals.
+
+* Design
+Design.
+
+* Implementation Details
+Details.
+
+* Tasks
+
+** TODO [/] Group :EPIC:
+:PROPERTIES:
+:CUSTOM_ID: epic-one
+:END:
+
+*** TODO [#A] First task
+:PROPERTIES:
+:CUSTOM_ID: task-one
+:END:
+
+*** TODO [#C] Second task
+:PROPERTIES:
+:CUSTOM_ID: task-two
+:DEPENDS: task-one
+:END:
+
+* References
+Refs.
+
+* Assumptions
+Assumptions.
+
+* Open Questions
+
+** QUESTION Pick one? :question:
+:PROPERTIES:
+:CUSTOM_ID: q-one
+:END:
+
+* Feedback
+"
+      (let ((result (denote-workflow-validate-plan file)))
+        (should (equal (plist-get result :status) "ok"))
+        (should (equal (plist-get result :ready) ["task-one"]))
+        (should (equal (plist-get result :rounds) [["task-one"] ["task-two"]]))))))
+
 (provide 'test-denote-workflow-validate)
 ;;; test-denote-workflow-validate.el ends here

@@ -73,7 +73,7 @@ predates this function's introduction and was never captured)."
   "Return every :ID: value present on a task heading in FILE, as strings."
   (with-current-buffer (find-file-noselect file)
     (let (ids)
-      (org-map-entries
+      (denote-workflow-common-map-entries
        (lambda ()
          (when-let* ((id (org-entry-get (point) "ID")))
            (push id ids)))
@@ -121,7 +121,7 @@ is missing. Point ends at the end of the category's subtree, ready for
 a new `***' child to be inserted."
   (let ((tasks-pos (save-excursion
                      (let (pos)
-                       (org-map-entries
+                       (denote-workflow-common-map-entries
                         (lambda ()
                           (when (and (not pos)
                                      (= (org-current-level) 1)
@@ -307,7 +307,7 @@ thin) and for `operations/coordination.md''s batch selection (filter
 by status \"TODO\" to see what is ready to dispatch)."
   (with-current-buffer (find-file-noselect file)
     (let (results (current-category nil))
-      (org-map-entries
+      (denote-workflow-common-map-entries
        (lambda ()
          (let* ((level (org-current-level))
                 (heading (substring-no-properties (org-get-heading t t t t))))

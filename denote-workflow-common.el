@@ -13,6 +13,17 @@
 (require 'denote-mcp)
 
 (defvar denote-workflow-project-tags)
+(defvar org-agenda-skip-function)
+(defvar org-agenda-skip-function-global)
+
+(defun denote-workflow-common-map-entries (func &optional match scope &rest skip)
+  "Call `org-map-entries' with FUNC, MATCH, SCOPE, and SKIP ignoring agenda skips.
+Structural scans of plan and tracker notes must inspect every heading,
+including child tasks under `:EPIC:' headings, even when the session
+binds `org-agenda-skip-function-global' or `org-agenda-skip-function'."
+  (let ((org-agenda-skip-function nil)
+        (org-agenda-skip-function-global nil))
+    (apply #'org-map-entries func match scope skip)))
 
 ;; Plan skeleton: top-of-file frontmatter directives carrying execution status,
 ;; creation timestamp, and start/finish date stamps (#+execution_status:,
@@ -52,7 +63,7 @@ and keep one blank line between the frontmatter and the first heading."
           (delete-line))))
     (let ((first-heading
            (let (pos)
-             (org-map-entries
+             (denote-workflow-common-map-entries
               (lambda ()
                 (unless pos (setq pos (point))))
               nil 'file)
@@ -89,7 +100,7 @@ Converts lines like:
 into proper multiline Org property drawers via `org-edit-headline',
 `org-set-tags', and `org-entry-put'."
   (save-excursion
-    (org-map-entries
+    (denote-workflow-common-map-entries
      (lambda ()
        (let* ((raw-title (org-get-heading t t t t))
               (tags (org-get-tags nil t))
@@ -180,7 +191,7 @@ transition and answer in its :LOGBOOK: drawer.  Does not save."
   (let ((state (or new-state "ANSWERED"))
         found)
     (save-excursion
-      (org-map-entries
+      (denote-workflow-common-map-entries
        (lambda ()
          (when (and (not found)
                     (equal (org-get-heading t t t t) question-title))
