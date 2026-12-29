@@ -14,13 +14,13 @@
 ;; addressed, retitled, re-parented under a different category, and
 ;; journaled against without ever searching for it by heading text. Tasks
 ;; are grouped under `**' category headings that are expected to be
-;; re-examined and reshuffled as the tracker grows -- `denote-mcp-tracker-move'
+;; re-examined and reshuffled as the tracker grows -- `denote-workflow-tracker-move'
 ;; exists specifically to relocate a task's subtree to a different category
 ;; without touching its :ID: or history.
 ;;
 ;; This file only implements what denote-plan do not already
 ;; cover. Open Questions use the exact same QUESTION/:question: convention
-;; as a Plan, so `denote-mcp-common-answer-question' is reused unchanged --
+;; as a Plan, so `denote-workflow-common-answer-question' is reused unchanged --
 ;; see operations/decisions-questions.md.
 
 ;;; Code:
@@ -31,29 +31,25 @@
 (require 'denote-workflow-common)
 (require 'denote-workflow-plan)
 
-;; Tracker skeleton: same top-of-file execution_status/created_at/started/finished
-;; directives as a Plan (so #+execution_status: proposed|in-progress|
-;; complete|blocked|abandoned and `denote-mcp--mark-executed''s :x: filetag convention
-;; both apply unchanged -- see skill://denote/operations/mark-executed.md).
-(setq denote-templates (assq-delete-all 'tracker denote-templates))
-(add-to-list 'denote-templates
-             '(tracker . denote-mcp-common--plan-template))
+;; Tracker frontmatter shares the plan template; call
+;; `denote-workflow-register-templates' to install both into
+;; `denote-templates' explicitly without mutating global state at load time.
 
-(defvar denote-mcp-tracker-directory denote-mcp-common-directory
+(defvar denote-workflow-tracker-directory denote-workflow-common-directory
   "Directory for agent-created tracker notes. Shares denote-plan's directory
 resolution since both live in the same denote tree.")
 
-(defvar denote-mcp-tracker--last-created-file nil
+(defvar denote-workflow-tracker--last-created-file nil
   "Absolute path of the most recently created tracker note in this Emacs
-session. Read by `denote-mcp-tracker-resolve-target'.")
+session. Read by `denote-workflow-tracker-resolve-target'.")
 
 ;;;###autoload
-(defun denote-mcp-tracker-close (file)
+(defun denote-workflow-tracker-close (file)
   "Mark the tracker at FILE complete: closes its standing agentic.org
-TODO (captured by `denote-mcp-notes-create') via
+TODO (captured by `denote-workflow-notes-create') via
 `orgx-mcp-close-task', on top of whatever
 `operations/update.md''s closeout steps already do
-(`#+execution_status: complete' and `denote-mcp--mark-executed'). Call this
+(`#+execution_status: complete' and `denote-workflow--mark-executed'). Call this
 exactly once, as the last closeout step, after every task in FILE is
 `DONE'/`CANCELLED' and every `QUESTION' is `ANSWERED' -- see
 `operations/reference.md' rules 4 and 5.
@@ -66,14 +62,14 @@ predates this function's introduction and was never captured)."
 
 ;;; ─── ID generation and lookup ────────────────────────────────────────────────
 
-(defun denote-mcp-tracker--slugify (text)
+(defun denote-workflow-tracker--slugify (text)
   "Lowercase, hyphenate TEXT into a kebab-case slug fragment."
   (let* ((lower (downcase text))
          (hyphenated (replace-regexp-in-string "[^a-z0-9]+" "-" lower))
          (trimmed (string-trim hyphenated "-+" "-+")))
     trimmed))
 
-(defun denote-mcp-tracker--existing-ids (file)
+(defun denote-workflow-tracker--existing-ids (file)
   "Return every :ID: value present on a task heading in FILE, as strings."
   (with-current-buffer (find-file-noselect file)
     (let (ids)
@@ -85,7 +81,7 @@ predates this function's introduction and was never captured)."
       (nreverse ids))))
 
 ;;;###autoload
-(defun denote-mcp-tracker-next-id (file proposed-slug)
+(defun denote-workflow-tracker-next-id (file proposed-slug)
   "Return a globally-unique task :ID: in FILE derived from PROPOSED-SLUG.
 PROPOSED-SLUG is slugified first (lowercased, non-alphanumeric runs
 collapsed to single hyphens). If the resulting slug already exists as
@@ -94,8 +90,8 @@ is free. Prefer a short, descriptive, domain-prefixed slug as input
 (e.g. \"queue iterator eager pull leak\" -> \"queue-iterator-eager-pull-leak\")
 over a generic one -- see operations/ids.md for the naming convention
 this assumes."
-  (let* ((base (denote-mcp-tracker--slugify proposed-slug))
-         (existing (denote-mcp-tracker--existing-ids file))
+  (let* ((base (denote-workflow-tracker--slugify proposed-slug))
+         (existing (denote-workflow-tracker--existing-ids file))
          (candidate base)
          (n 2))
     (while (member candidate existing)
@@ -103,7 +99,7 @@ this assumes."
       (cl-incf n))
     candidate))
 
-(defun denote-mcp-tracker--find-task (file id)
+(defun denote-workflow-tracker--find-task (file id)
   "Move point in FILE's buffer to the heading whose :ID: is ID.
 Signals an error if not found. Returns the buffer."
   (let ((buf (find-file-noselect file)))
@@ -118,7 +114,7 @@ Signals an error if not found. Returns the buffer."
 
 ;;; ─── Adding a task ───────────────────────────────────────────────────────────
 
-(defun denote-mcp-tracker--find-or-create-category (category)
+(defun denote-workflow-tracker--find-or-create-category (category)
   "Move point to the end of the `**' heading text line for CATEGORY under
 `* Tasks', creating both `* Tasks' and the category heading if either
 is missing. Point ends at the end of the category's subtree, ready for
@@ -165,7 +161,7 @@ a new `***' child to be inserted."
         (end-of-line)))))
 
 ;;;###autoload
-(defun denote-mcp-tracker-add-task (file category id title &optional status priority props body)
+(defun denote-workflow-tracker-add-task (file category id title &optional status priority props body)
   "Add a new task heading under CATEGORY in FILE (creating the category
 if absent), with the given TASK ID, TITLE, STATUS (default \"TODO\"),
 and PRIORITY (one of \"A\" \"B\" \"C\", default \"B\").
@@ -176,19 +172,24 @@ PROPERTIES drawer beyond :ID: itself (e.g. (\"SEVERITY\" . \"HIGH\")
 if given, is inserted as the task's prose body (Where/Problem/Fix/Test
 -- see operations/item-design.md for how to fill this in well).
 
-Get ID from `denote-mcp-tracker-next-id' first so it is guaranteed
+Get ID from `denote-workflow-tracker-next-id' first so it is guaranteed
 unique. Returns the absolute file path."
   (let ((status (or status "TODO"))
         (priority (or priority "B")))
     (with-current-buffer (find-file-noselect file)
-      (denote-mcp-tracker--find-or-create-category category)
-      (insert (format "\n*** %s [#%s] %s\n" status priority title))
-      (insert ":PROPERTIES:\n")
-      (insert (format ":ID: %s\n" id))
+      (denote-workflow-tracker--find-or-create-category category)
+      (insert (format "\n*** %s\n" title))
+      (forward-line -1)
+      (org-back-to-heading t)
+      (let ((org-inhibit-logging t))
+        (org-todo status)
+        (org-priority (string-to-char priority)))
+      (org-entry-put (point) "ID" id)
       (dolist (pair props)
-        (insert (format ":%s: %s\n" (car pair) (cdr pair))))
-      (insert ":END:\n")
+        (org-entry-put (point) (car pair) (cdr pair)))
       (when body
+        (org-end-of-meta-data t)
+        (unless (bolp) (insert "\n"))
         (insert body)
         (unless (string-suffix-p "\n" body) (insert "\n")))
       (save-buffer)
@@ -197,12 +198,12 @@ unique. Returns the absolute file path."
 ;;; ─── Status transitions ──────────────────────────────────────────────────────
 
 ;;;###autoload
-(defun denote-mcp-tracker-set-status (file ids status)
+(defun denote-workflow-tracker-set-status (file ids status)
   "Set STATUS on every task heading in FILE whose :ID: is in IDS.
 IDS is a single ID string or a list of them.  Delegates to
-`denote-mcp-plan-update', which a plan shares: trackers simply have
+`denote-workflow-plan-update', which a plan shares: trackers simply have
 no Execution Plan table to sync.  Returns the absolute file path."
-  (plist-get (denote-mcp-plan-update
+  (plist-get (denote-workflow-plan-update
               file :transitions (mapcar (lambda (id) (cons id status))
                                         (if (listp ids) ids (list ids))))
              :file))
@@ -210,7 +211,7 @@ no Execution Plan table to sync.  Returns the absolute file path."
 ;;; ─── Result / status journaling ──────────────────────────────────────────────
 
 ;;;###autoload
-(defun denote-mcp-tracker-append-result (file id text &optional label)
+(defun denote-workflow-tracker-append-result (file id text &optional label)
   "Append a journal bullet under the task whose :ID: is ID in FILE.
 LABEL defaults to \"Result\" (use \"Status\" for an in-flight progress
 note that is not yet a final result -- matches the *Status (date)*:
@@ -229,7 +230,7 @@ final *Result*.
 Returns the absolute file path."
   (let ((label (or label "Result"))
         (timestamp (format-time-string "[%Y-%m-%d %a %H:%M]")))
-    (with-current-buffer (denote-mcp-tracker--find-task file id)
+    (with-current-buffer (denote-workflow-tracker--find-task file id)
       (let* ((head (point))
              (end (save-excursion
                     (end-of-line)
@@ -250,30 +251,20 @@ Returns the absolute file path."
 ;;; ─── Retitling and moving tasks ──────────────────────────────────────────────
 
 ;;;###autoload
-(defun denote-mcp-tracker-retitle (file id new-title)
+(defun denote-workflow-tracker-retitle (file id new-title)
   "Rename the title text of the task whose :ID: is ID in FILE to NEW-TITLE.
 Preserves the heading's stars, TODO keyword, priority cookie, and any
 trailing tags -- only the title text between them changes. The :ID:
 itself never changes; it is the stable handle callers keep using.
 
 Returns the absolute file path."
-  (with-current-buffer (denote-mcp-tracker--find-task file id)
+  (with-current-buffer (denote-workflow-tracker--find-task file id)
     (org-edit-headline new-title)
     (save-buffer)
     (buffer-file-name)))
 
-(defun denote-mcp-tracker--subtree-bounds ()
-  "Return (BEG . END) of the subtree at point, including trailing blank
-lines up to (but not including) the next heading at the same or
-shallower level."
-  (save-excursion
-    (org-back-to-heading t)
-    (let ((beg (point)))
-      (org-end-of-subtree t t)
-      (cons beg (point)))))
-
 ;;;###autoload
-(defun denote-mcp-tracker-move (file id new-category)
+(defun denote-workflow-tracker-move (file id new-category)
   "Move the task whose :ID: is ID (and all its child subtasks) from its
 current category to NEW-CATEGORY under `* Tasks' in FILE, creating
 NEW-CATEGORY if it does not already exist. The task's own heading
@@ -285,23 +276,24 @@ decides a task belongs somewhere else, or when a new category is
 split out of an overgrown one.
 
 Returns the absolute file path."
-  (with-current-buffer (denote-mcp-tracker--find-task file id)
-    (let* ((bounds (denote-mcp-tracker--subtree-bounds))
-           (text (buffer-substring (car bounds) (cdr bounds))))
-      (delete-region (car bounds) (cdr bounds))
-      ;; Clean up a now-blank line left behind, if any.
-      (when (and (bolp) (eolp) (not (bobp)))
-        (delete-char -1))
-      (denote-mcp-tracker--find-or-create-category new-category)
+  (with-current-buffer (denote-workflow-tracker--find-task file id)
+    (let ((level (org-current-level))
+          (kill-ring nil)
+          (kill-ring-yank-pointer nil)
+          (select-enable-clipboard nil)
+          (select-enable-primary nil)
+          (inhibit-message t))
+      (org-cut-subtree)
+      (denote-workflow-tracker--find-or-create-category new-category)
       (unless (bolp) (insert "\n"))
-      (insert "\n" (string-trim-right text) "\n"))
+      (org-paste-subtree level))
     (save-buffer)
     (buffer-file-name)))
 
 ;;; ─── Querying ────────────────────────────────────────────────────────────────
 
 ;;;###autoload
-(defun denote-mcp-tracker-list (file &optional status-filter category-filter)
+(defun denote-workflow-tracker-list (file &optional status-filter category-filter)
   "Return a list of plists describing every task in FILE, each shaped
 (:id ID :title TITLE :status TODO-KEYWORD :priority PRIORITY
  :category CATEGORY :severity SEVERITY-OR-NIL :level LEVEL).
@@ -337,26 +329,26 @@ by status \"TODO\" to see what is ready to dispatch)."
 ;;; ─── Decisions ───────────────────────────────────────────────────────────────
 
 ;;;###autoload
-(defun denote-mcp-tracker-add-decision (file title text &optional status)
+(defun denote-workflow-tracker-add-decision (file title text &optional status)
   "Append a Decision entry TITLE with body TEXT under `* Decisions' in FILE.
 STATUS defaults to \"ACCEPTED\".  Delegates to
-`denote-mcp-plan-add-decision', shared with plans.  Use
+`denote-workflow-plan-add-decision', shared with plans.  Use
 `operations/decisions-questions.md''s Context/
 Alternatives/Decision/Rationale/External-Impact shape for TEXT.
 Returns the absolute file path."
-  (plist-get (denote-mcp-plan-update
+  (plist-get (denote-workflow-plan-update
               file :decisions (list (list title text status)))
              :file))
 
 ;;; ─── Resolving which tracker to act on ───────────────────────────────────────
 
 ;;;###autoload
-(defun denote-mcp-tracker-resolve-target (&optional identifier)
+(defun denote-workflow-tracker-resolve-target (&optional identifier)
   "Resolve the tracker note to act on from IDENTIFIER.
-Same resolution as `denote-mcp-plan-resolve-note', over agent+tracker
+Same resolution as `denote-workflow-plan-resolve-note', over agent+tracker
 notes and the last tracker this session created."
-  (denote-mcp-plan-resolve-note
-   identifier '("agent" "tracker") denote-mcp-tracker--last-created-file
+  (denote-workflow-plan-resolve-note
+   identifier '("agent" "tracker") denote-workflow-tracker--last-created-file
    "agent+tracker"))
 
 (provide 'denote-workflow-tracker)

@@ -26,6 +26,7 @@
 (require 'seq)
 (require 'map)
 (require 'org)
+(require 'org-element)
 (require 'mcpkit)
 (require 'mcpkit-org)
 (require 'sprite-worker)
@@ -492,7 +493,6 @@ filtering out backup, lock, and autosave files."
            (tags (funcall get-org "filetags"))
            (id (funcall get-org "identifier"))
            (sig (funcall get-org "signature"))
-           (status (funcall get-org "execution_status"))
            (ext (file-name-extension file)))
       ;; Fallback to filename components if frontmatter is empty
       (let ((parsed (denote-mcp--parse-filename file)))
@@ -510,7 +510,6 @@ filtering out backup, lock, and autosave files."
               :filetags (if (string-empty-p tags)
                             (or (plist-get parsed :keywords) [])
                           (split-string (string-trim tags ":" ":") ":" t))
-              :execution_status (if (string-empty-p status) nil status)
               :format ext)))))
 
 (defun denote-mcp--arg-bool (args key default)
@@ -520,6 +519,92 @@ Treats both nil (mcpkit JSON false) and `:json-false' as false."
       (let ((val (cadr cell)))
         (and val (not (eq val :json-false))))
     default))
+
+;;; Org frontmatter keyword helpers
+
+(defun denote-mcp--org-header-keywords ()
+  "Return leading Org keyword elements at top of the current buffer.
+Each entry is a plist (:key :value :begin :end :post-blank).  Stops at
+the first non-keyword element so body text and src blocks are ignored."
+  (save-excursion
+    (goto-char (point-min))
+    (let (result)
+      (while (and (not (eobp))
+                  (let ((el (org-element-at-point)))
+                    (when (eq (org-element-type el) 'keyword)
+                      (push (list :key (org-element-property :key el)
+                                  :value (org-element-property :value el)
+                                  :begin (org-element-property :begin el)
+                                  :end (org-element-property :end el)
+                                  :post-blank (or (org-element-property :post-blank el) 0))
+                            result)
+                      (goto-char (org-element-property :end el))
+                      t))))
+      (nreverse result))))
+
+(defun denote-mcp--org-keyword-entry (key)
+  "Return the leading header keyword plist matching KEY, or nil."
+  (let ((want (upcase key)))
+    (seq-find (lambda (entry) (string= (plist-get entry :key) want))
+              (denote-mcp--org-header-keywords))))
+
+(defun denote-mcp--org-keyword-value (key)
+  "Return the trimmed value of leading Org keyword KEY, or nil."
+  (when-let* ((entry (denote-mcp--org-keyword-entry key))
+              (val (string-trim (or (plist-get entry :value) "")))
+              ((not (string-empty-p val))))
+    val))
+
+(defun denote-mcp--org-header-end ()
+  "Return the position immediately after the last leading Org keyword."
+  (if-let* ((last-kw (car (last (denote-mcp--org-header-keywords)))))
+      (save-excursion
+        (goto-char (plist-get last-kw :begin))
+        (forward-line 1)
+        (point))
+    (point-min)))
+
+(defun denote-mcp--org-format-keyword (key value &optional spacing)
+  "Format Org keyword KEY with VALUE and optional SPACING after colon."
+  (if (or (null value) (string-empty-p value))
+      (format "#+%s:" key)
+    (format "#+%s:%s%s" key (or spacing " ") value)))
+
+(defun denote-mcp--org-set-keyword (key value &optional after-key spacing)
+  "Set leading Org keyword KEY to VALUE in the current buffer.
+Updates an existing keyword line in place (preserving trailing blank
+lines).  Otherwise inserts after AFTER-KEY when present, or at the end
+of the leading keyword block.  SPACING defaults to a single space."
+  (let ((line (denote-mcp--org-format-keyword key value spacing)))
+    (save-excursion
+      (if-let* ((entry (denote-mcp--org-keyword-entry key)))
+          (progn
+            (goto-char (plist-get entry :begin))
+            (delete-region (line-beginning-position) (line-end-position))
+            (insert line))
+        (let ((anchor (and after-key (denote-mcp--org-keyword-entry after-key))))
+          (if anchor
+              (progn
+                (goto-char (plist-get anchor :begin))
+                (end-of-line)
+                (insert "\n" line))
+            (goto-char (denote-mcp--org-header-end))
+            (unless (bolp) (insert "\n"))
+            (insert line "\n")))))))
+
+(defun denote-mcp--org-remove-keyword (key)
+  "Remove all leading Org header keyword lines matching KEY.
+Returns non-nil when at least one line was removed."
+  (let ((want (upcase key))
+        (removed nil))
+    (save-excursion
+      (dolist (entry (nreverse (denote-mcp--org-header-keywords)))
+        (when (string= (plist-get entry :key) want)
+          (goto-char (plist-get entry :begin))
+          (delete-region (line-beginning-position)
+                         (min (point-max) (1+ (line-end-position))))
+          (setq removed t))))
+    removed))
 
 (defun denote-mcp--set-sequence (file seq)
   "Assign sequence SEQ to FILE by updating signature front matter and renaming.
@@ -540,20 +625,9 @@ If SEQ is nil or empty, removes any existing signature."
                  (while (re-search-forward "^#?\\+?signature:.*\\n?" end t)
                    (delete-region (match-beginning 0) (match-end 0)))
                  (set-marker end nil))))
-         ;; Remove existing Org signature lines
-         (goto-char (point-min))
-         (while (re-search-forward "^#\\+signature:.*\\n?" nil t)
-           (delete-region (match-beginning 0) (match-end 0)))
-         ;; Insert new signature if non-empty
+         (denote-mcp--org-remove-keyword "signature")
          (when (and seq (not (string-empty-p seq)))
-           (goto-char (point-min))
-           (if (re-search-forward "^#\\+identifier:.*$" nil t)
-               (progn (end-of-line) (insert "\n#+signature: " seq))
-             (goto-char (point-min))
-             (while (and (not (eobp)) (looking-at "^#\\+"))
-               (forward-line 1))
-             (beginning-of-line)
-             (insert "#+signature: " seq "\n"))))
+           (denote-mcp--org-set-keyword "signature" seq "identifier")))
        (save-buffer)
        (denote-rename-file-using-front-matter path)
        (buffer-file-name)))))
@@ -702,33 +776,35 @@ The buffer holds the head of NOTE's file."
 (defun denote-mcp--sync-org-buffer (base want-id want-sig)
   "Fix identifier and signature in the current Org buffer, return change strings.
 BASE is the file name for messages; WANT-ID and WANT-SIG come from it."
-  (let (changes)
-    (goto-char (point-min))
-    (if (re-search-forward "^#\\+identifier:[ \t]*\\(.*\\)$" nil t)
-        (let ((cur (string-trim (match-string 1))))
-          (unless (equal cur want-id)
-            (replace-match (concat "#+identifier: " want-id))
-            (push (format "%s: identifier %s -> %s" base cur want-id) changes)))
-      (goto-char (point-min))
-      (insert "#+identifier: " want-id "\n")
-      (push (format "%s: inserted identifier %s" base want-id) changes))
-    (goto-char (point-min))
-    (let ((has-sig (re-search-forward "^#\\+signature:[ \t]*\\(.*\\)$" nil t)))
-      (cond
-       (want-sig
-        (if has-sig
-            (let ((cur (string-trim (match-string 1))))
-              (unless (equal cur want-sig)
-                (replace-match (concat "#+signature:  " want-sig))
-                (push (format "%s: signature %s -> %s" base cur want-sig) changes)))
+  (let ((cur-id (denote-mcp--org-keyword-value "identifier"))
+        (sig-entry (denote-mcp--org-keyword-entry "signature"))
+        (cur-sig (denote-mcp--org-keyword-value "signature"))
+        changes)
+    (cond
+     ((null cur-id)
+      (if (denote-mcp--org-keyword-entry "identifier")
+          (progn
+            (denote-mcp--org-set-keyword "identifier" want-id)
+            (push (format "%s: identifier  -> %s" base want-id) changes))
+        (save-excursion
           (goto-char (point-min))
-          (if (re-search-forward "^#\\+identifier:.*$" nil t)
-              (progn (end-of-line) (insert "\n#+signature:  " want-sig))
-            (insert "#+signature:  " want-sig "\n"))
-          (push (format "%s: inserted signature %s" base want-sig) changes)))
-       ((and (not want-sig) has-sig)
-        (delete-region (line-beginning-position) (min (point-max) (1+ (line-end-position))))
-        (push (format "%s: removed obsolete signature" base) changes))))
+          (insert "#+identifier: " want-id "\n"))
+        (push (format "%s: inserted identifier %s" base want-id) changes)))
+     ((not (equal cur-id want-id))
+      (denote-mcp--org-set-keyword "identifier" want-id)
+      (push (format "%s: identifier %s -> %s" base cur-id want-id) changes)))
+    (cond
+     (want-sig
+      (cond
+       ((not sig-entry)
+        (denote-mcp--org-set-keyword "signature" want-sig "identifier" "  ")
+        (push (format "%s: inserted signature %s" base want-sig) changes))
+       ((not (equal cur-sig want-sig))
+        (denote-mcp--org-set-keyword "signature" want-sig "identifier" "  ")
+        (push (format "%s: signature %s -> %s" base (or cur-sig "") want-sig) changes))))
+     (sig-entry
+      (denote-mcp--org-remove-keyword "signature")
+      (push (format "%s: removed obsolete signature" base) changes)))
     changes))
 
 (defun denote-mcp--md-set (key value bounds)
@@ -913,7 +989,7 @@ present, SEQUENCE an exact signature, PREFIX a signature prefix.  SORT is
 
 ;; 4. denote_get_metadata
 (mcpkit-register-tool 'denote_get_metadata 'denote
-  :description "Retrieve structured metadata (id, sequence, title, tags, date, execution_status) for a note."
+  :description "Retrieve structured metadata (id, sequence, title, tags, date) for a note."
   :input-schema '(:type "object"
                   :properties (:file_or_slug (:type "string" :description "File path or slug fragment"))
                   :required ["file_or_slug"])
@@ -1555,15 +1631,15 @@ Sync its frontmatter to its file name when FIX is non-nil."
      (with-current-buffer (find-file-noselect file)
        (goto-char (point-max))
        (unless (bolp) (insert "\n"))
-       (insert "\n#+BEGIN: " btype)
-       (when (listp params)
-         (cl-loop for (k v) on params by #'cddr do
-                  (insert " " (if (keywordp k) (substring (symbol-name k) 1) (symbol-name k)) " "
-                          (cond ((stringp v) (concat "\"" v "\""))
-                                ((null v) "nil")
-                                (t (format "%s" v))))))
-       (insert "\n#+END:\n")
-       (re-search-backward "^#\\+BEGIN:" nil t)
+       (insert "\n")
+       (let ((dblock-params (list :name btype)))
+         (when (listp params)
+           (cl-loop for (k v) on params by #'cddr do
+                    (let ((key (if (keywordp k)
+                                   k
+                                 (intern (concat ":" (symbol-name k))))))
+                      (setq dblock-params (plist-put dblock-params key v)))))
+         (org-create-dblock dblock-params))
        (org-dblock-update)
        (save-buffer)
        (list :path file :block_type btype :updated t)))))

@@ -1,7 +1,7 @@
 ;;; test-denote-workflow-plan.el --- Tests for batched plan updates -*- lexical-binding: t; -*-
 
 ;;; Commentary:
-;; Covers `denote-mcp-plan-update', `denote-mcp-plan-next-tasks' and
+;; Covers `denote-workflow-plan-update', `denote-workflow-plan-next-tasks' and
 ;; the `denote_update_note' / `denote_next_tasks' / `denote_close_note' MCP
 ;; tools.
 
@@ -85,10 +85,10 @@ Body.
   "Return the contents of FILE as a string."
   (with-temp-buffer (insert-file-contents file) (buffer-string)))
 
-(ert-deftest denote-mcp-plan-update-batches-and-syncs-table ()
+(ert-deftest denote-workflow-plan-update-batches-and-syncs-table ()
   "One call flips several headings, re-derives the table and saves once."
   (test-aip--with-note f "plan"
-    (let ((r (denote-mcp-plan-update
+    (let ((r (denote-workflow-plan-update
               f :transitions '(("first" . "DONE") ("second" . "INPROGRESS")))))
       (should (= (plist-get r :applied) 2))
       (should (= (plist-get r :total) 3))
@@ -103,7 +103,7 @@ Body.
         ;; Third depends on second, which changed: its own status is untouched.
         (should (string-match-p "\\[\\[#third\\]\\[Third\\]\\] +| \\[\\[#second\\]\\[Second\\]\\] +| TODO" text))))))
 
-(ert-deftest denote-mcp-plan-update-ignores-active-region ()
+(ert-deftest denote-workflow-plan-update-ignores-active-region ()
   "A selected region must not cause unrelated tasks to transition."
   (test-aip--with-note file "plan"
     (with-current-buffer (find-file-noselect file)
@@ -111,25 +111,25 @@ Body.
       (goto-char (point-min))
       (push-mark (point-max) t t)
       (activate-mark)
-      (denote-mcp-plan-update file :transitions '(("first" . "DONE")))
+      (denote-workflow-plan-update file :transitions '(("first" . "DONE")))
       (should (string-match-p "^\\*\\* DONE First" (buffer-string)))
       (should (string-match-p "^\\*\\* TODO Second" (buffer-string)))
       (should (string-match-p "^\\*\\* TODO Third" (buffer-string))))))
 
-(ert-deftest denote-mcp-plan-update-unknown-id-changes-nothing ()
+(ert-deftest denote-workflow-plan-update-unknown-id-changes-nothing ()
   "A bad id aborts before any heading is touched."
   (test-aip--with-note f "plan"
-    (should-error (denote-mcp-plan-update
+    (should-error (denote-workflow-plan-update
                    f :transitions '(("first" . "DONE") ("nope" . "DONE"))))
     (should (string-match-p "^\\*\\* TODO First" (with-current-buffer (get-file-buffer f) (buffer-string))))))
 
-(ert-deftest denote-mcp-plan-update-marks-finished-plan-executed ()
+(ert-deftest denote-workflow-plan-update-marks-finished-plan-executed ()
   "All tasks done on a plan requests the x tag; a tracker never does."
   (test-aip--with-note f "plan"
     (let (marked)
-      (cl-letf (((symbol-function 'denote-mcp--mark-executed)
+      (cl-letf (((symbol-function 'denote-workflow--mark-executed)
                  (lambda (file) (setq marked file) nil)))
-        (let ((r (denote-mcp-plan-update
+        (let ((r (denote-workflow-plan-update
                   f :transitions '(("first" . "DONE") ("second" . "DONE") ("third" . "CANCELED"))
                   :mark-executed t)))
           (should (plist-get r :all-done))
@@ -137,26 +137,26 @@ Body.
           (should (equal marked f))))))
   (test-aip--with-note f "tracker"
     (let (marked)
-      (cl-letf (((symbol-function 'denote-mcp--mark-executed)
+      (cl-letf (((symbol-function 'denote-workflow--mark-executed)
                  (lambda (file) (setq marked file) nil)))
-        (let ((r (denote-mcp-plan-update
+        (let ((r (denote-workflow-plan-update
                   f :transitions '(("one" . "DONE")) :mark-executed t)))
           (should (plist-get r :all-done))
           (should-not (plist-get r :marked))
           (should-not marked))))))
 
-(ert-deftest denote-mcp-plan-update-questions-are-not-tasks ()
+(ert-deftest denote-workflow-plan-update-questions-are-not-tasks ()
   "An open QUESTION never blocks the all-done count."
   (test-aip--with-note f "plan"
-    (let ((r (denote-mcp-plan-update
+    (let ((r (denote-workflow-plan-update
               f :transitions '(("first" . "DONE") ("second" . "DONE") ("third" . "DONE")))))
       (should (plist-get r :all-done))
       (should (= (plist-get r :total) 3)))))
 
-(ert-deftest denote-mcp-plan-update-decisions-notes-answers-status ()
+(ert-deftest denote-workflow-plan-update-decisions-notes-answers-status ()
   "Decisions, notes, answers and execution status land in a single save."
   (test-aip--with-note f "plan"
-    (denote-mcp-plan-update
+    (denote-workflow-plan-update
      f
      :decisions '(("Use sqlite" "Because." nil nil)
                   ("Inline" "Short." nil "^\\* Assumptions"))
@@ -167,30 +167,30 @@ Body.
           (ts-re "\\[[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\} [A-Za-z]+ [0-9]\\{2\\}:[0-9]\\{2\\}\\]"))
       (should (string-match-p "^\\* Decisions" text))
       (should (string-match-p (concat "^\\*\\* " ts-re " Use sqlite") text))
-      (should (string-match-p ":STATUS: ACCEPTED" text))
+      (should (string-match-p ":STATUS:[ \t]+ACCEPTED" text))
       (should (string-match-p (concat "\\*Decision " ts-re ": Inline\\* Short\\.") text))
       (should (string-match-p "Added later\\." text))
       (should (string-match-p "^\\*\\* ANSWERED Which backend\\?" text))
       (should (string-match-p "^#\\+execution_status: in-progress" text))
       (should (string-match-p (concat "^#\\+started: " ts-re "$") text)))
-    (denote-mcp-plan-update f :execution-status "complete")
+    (denote-workflow-plan-update f :execution-status "complete")
     (let ((text (test-aip--text f))
           (ts-re "\\[[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\} [A-Za-z]+ [0-9]\\{2\\}:[0-9]\\{2\\}\\]"))
       (should (string-match-p "^#\\+execution_status: complete" text))
       (should (string-match-p (concat "^#\\+finished: " ts-re "$") text)))))
 
-(ert-deftest denote-mcp-plan-next-tasks-rounds-and-ready ()
+(ert-deftest denote-workflow-plan-next-tasks-rounds-and-ready ()
   "Ready tasks have every dependency done; rounds follow the dependency chain."
   (test-aip--with-note f "plan"
-    (let ((r (denote-mcp-plan-next-tasks f)))
+    (let ((r (denote-workflow-plan-next-tasks f)))
       (should (equal (mapcar (lambda (x) (plist-get x :id)) (plist-get r :ready)) '("first")))
       (should (equal (mapcar (lambda (x) (plist-get x :round)) (plist-get r :rounds)) '(1 2 3))))
-    (denote-mcp-plan-update f :transitions '(("first" . "DONE")))
-    (let ((r (denote-mcp-plan-next-tasks f)))
+    (denote-workflow-plan-update f :transitions '(("first" . "DONE")))
+    (let ((r (denote-workflow-plan-next-tasks f)))
       (should (equal (mapcar (lambda (x) (plist-get x :id)) (plist-get r :ready)) '("second")))
       (should (= (alist-get "DONE" (plist-get r :counts) 0 nil #'equal) 1)))))
 
-(ert-deftest denote-mcp-notes-update-tool-and-close-guard ()
+(ert-deftest denote-workflow-notes-update-tool-and-close-guard ()
   "The denote_update_note tool batches work; denote_close_note needs confirmation."
   (test-aip--with-note f "plan"
     (let* ((tools (mcpkit-service-tools (mcpkit-get-service 'denote-workflow)))
@@ -219,7 +219,7 @@ Body.
         (should (eq (plist-get (cadr res) :all_done) t))
         (should (eq (plist-get (cadr res) :marked_executed) :json-false))))))
 
-(ert-deftest denote-mcp-plan-update-refreshes-statistics-cookies ()
+(ert-deftest denote-workflow-plan-update-refreshes-statistics-cookies ()
   "Transitioning child tasks updates parent [/] statistics cookies."
   (test-aip--with-note f "tracker"
     (with-temp-file f
@@ -228,10 +228,10 @@ Body.
               "* Tasks\n** Cat\n*** TODO [/] Parent\n:PROPERTIES:\n:ID: parent\n:END:\n"
               "**** TODO Child A\n:PROPERTIES:\n:ID: child-a\n:END:\n"
               "**** TODO Child B\n:PROPERTIES:\n:ID: child-b\n:END:\n"))
-    (denote-mcp-plan-update f :transitions '(("child-a" . "DONE")))
+    (denote-workflow-plan-update f :transitions '(("child-a" . "DONE")))
     (should (string-match-p "^\\*\\*\\* TODO \\[1/2\\] Parent" (test-aip--text f)))))
 
-(ert-deftest denote-mcp-plan-unresolved-questions-parses-properties ()
+(ert-deftest denote-workflow-plan-unresolved-questions-parses-properties ()
   "Unresolved QUESTION headings are collected with optional/default metadata."
   (test-aip--with-note f "plan"
     (with-temp-file f
@@ -251,7 +251,7 @@ Body.
               ":PROPERTIES:\n:CUSTOM_ID: q-opt-tag\n:END:\n"
               "** QUESTION Extra validation :question:\n"
               ":PROPERTIES:\n:CUSTOM_ID: q-opt-prop\n:OPTIONAL: t\n:DEFAULT: strict\n:END:\n"))
-    (let ((qs (denote-mcp-plan-unresolved-questions f)))
+    (let ((qs (denote-workflow-plan-unresolved-questions f)))
       (should (= (length qs) 4))
       (let ((q1 (nth 0 qs))
             (q2 (nth 1 qs))
@@ -273,7 +273,7 @@ Body.
         (should (plist-get q4 :optional))
         (should (equal (plist-get q4 :default) "strict"))))))
 
-(ert-deftest denote-mcp-plan-question-summary-counts ()
+(ert-deftest denote-workflow-plan-question-summary-counts ()
   "Summary distinguishes required questions from optional and defaulted ones."
   (test-aip--with-note f "plan"
     (with-temp-file f
@@ -288,14 +288,14 @@ Body.
               "** QUESTION Optional with default :question:\n"
               ":PROPERTIES:\n:OPTIONAL: t\n:DEFAULT: auto\n:END:\n"
               "** ANSWERED Closed question :question:\n"))
-    (let ((summary (denote-mcp-plan-question-summary f)))
+    (let ((summary (denote-workflow-plan-question-summary f)))
       (should (= (plist-get summary :total) 4))
       (should (= (plist-get summary :required) 1))
       (should (= (plist-get summary :optional) 2))
       (should (= (plist-get summary :with-default) 2))
       (should (= (length (plist-get summary :questions)) 4)))))
 
-(ert-deftest denote-mcp-plan-accept-default-questions-resolves-and-logs ()
+(ert-deftest denote-workflow-plan-accept-default-questions-resolves-and-logs ()
   "Defaulted questions become ANSWERED with LOGBOOK notes; required stay open."
   (test-aip--with-note f "plan"
     (with-temp-file f
@@ -307,7 +307,7 @@ Body.
               "** QUESTION Defaulted one :question:\n"
               ":PROPERTIES:\n:DEFAULT: sqlite\n:END:\n"
               "** QUESTION Optional without default :question:optional:\n"))
-    (let ((res (denote-mcp-plan-accept-default-questions f)))
+    (let ((res (denote-workflow-plan-accept-default-questions f)))
       (should (= (plist-get res :accepted) 1))
       (should (= (plist-get res :remaining) 2))
       (should (equal (plist-get res :file) f))
@@ -317,7 +317,7 @@ Body.
         (should (string-match-p "^\\*\\* ANSWERED Defaulted one" text))
         (should (string-match-p "Accepted default: sqlite" text))
         (should (string-match-p "^\\*\\* QUESTION Optional without default" text))))
-    (let ((res (denote-mcp-plan-accept-default-questions f t)))
+    (let ((res (denote-workflow-plan-accept-default-questions f t)))
       (should (= (plist-get res :accepted) 1))
       (should (= (plist-get res :remaining) 1))
       (let ((text (test-aip--text f)))
@@ -325,21 +325,21 @@ Body.
         (should (string-match-p "Optional question deferred/accepted" text))
         (should (string-match-p "^\\*\\* QUESTION Required one" text))))))
 
-(ert-deftest denote-mcp-plan-set-execution-status-review-and-approved ()
+(ert-deftest denote-workflow-plan-set-execution-status-review-and-approved ()
   "Execution status supports in-review and approved without altering timestamps."
   (test-aip--with-note f "plan"
-    (denote-mcp-plan-set-execution-status f "in-review")
+    (denote-workflow-plan-set-execution-status f "in-review")
     (let ((text (test-aip--text f)))
       (should (string-match-p "^#\\+execution_status: in-review$" text))
       (should (string-match-p "^#\\+started:\\s-*$" text))
       (should (string-match-p "^#\\+finished:\\s-*$" text)))
-    (denote-mcp-plan-set-execution-status f "approved")
+    (denote-workflow-plan-set-execution-status f "approved")
     (let ((text (test-aip--text f)))
       (should (string-match-p "^#\\+execution_status: approved$" text))
       (should (string-match-p "^#\\+started:\\s-*$" text))
       (should (string-match-p "^#\\+finished:\\s-*$" text)))))
 
-(ert-deftest denote-mcp-plan-no-signoff-mcp-tool-exposed ()
+(ert-deftest denote-workflow-plan-no-signoff-mcp-tool-exposed ()
   "Interactive review sign-off is not exposed as an MCP tool."
   (let ((workflow-tools (mcpkit-service-tools (mcpkit-get-service 'denote-workflow)))
         (base-tools (mcpkit-service-tools denote-mcp-service)))
@@ -384,7 +384,7 @@ Body.
 
 (ert-deftest test-denote-workflow-plan/depends-rounds-and-ready ()
   (test-denote-plan--with-note test-denote-plan--depends-note
-    (let ((r (denote-mcp-plan-next-tasks file)))
+    (let ((r (denote-workflow-plan-next-tasks file)))
       (should (equal (mapcar (lambda (x) (plist-get x :id)) (plist-get r :ready)) '("a")))
       (should (equal (mapcar (lambda (x) (plist-get x :ids)) (plist-get r :rounds))
                      '(("a") ("b") ("c")))))))
@@ -393,11 +393,11 @@ Body.
   (test-denote-plan--with-note
       (string-replace ":CUSTOM_ID: a\n" ":CUSTOM_ID: a\n:DEPENDS: c\n"
                       test-denote-plan--depends-note)
-    (should-not (plist-get (denote-mcp-plan-next-tasks file) :ready))))
+    (should-not (plist-get (denote-workflow-plan-next-tasks file) :ready))))
 
 (ert-deftest test-denote-workflow-plan/update-syncs-priorities-without-table ()
   (test-denote-plan--with-note test-denote-plan--depends-note
-    (denote-mcp-plan-update file :transitions '(("a" . "DONE")))
+    (denote-workflow-plan-update file :transitions '(("a" . "DONE")))
     (with-temp-buffer
       (insert-file-contents file)
       (let ((text (buffer-string)))
@@ -408,19 +408,19 @@ Body.
 (ert-deftest test-denote-workflow-plan/table-without-status-column ()
   (test-denote-plan--with-note
       "#+title: Legacy\n#+execution_status: proposed\n\n* Tasks\n\n** TODO One\n:PROPERTIES:\n:CUSTOM_ID: one\n:END:\n\n* Execution Plan\n\n| Task | Dependencies |\n|------+--------------|\n| [[#one][One]] | |\n"
-    (should (= (plist-get (denote-mcp-plan-update file :transitions '(("one" . "DONE")))
+    (should (= (plist-get (denote-workflow-plan-update file :transitions '(("one" . "DONE")))
                           :applied)
                1))
     (should (equal (mapcar (lambda (x) (plist-get x :ids))
-                           (plist-get (denote-mcp-plan-next-tasks file) :rounds))
+                           (plist-get (denote-workflow-plan-next-tasks file) :rounds))
                    '(("one"))))))
 
 (ert-deftest test-denote-workflow-plan/render-formats-and-dblock ()
   (test-denote-plan--with-note test-denote-plan--depends-note
-    (should (string-match-p "| 2 +| \\[\\[#b\\]\\|| 2 | \\[\\[#b\\]" (denote-mcp-plan-render file)))
-    (should (string-match-p "Round 2\n  b \\[TODO\\] <- a" (denote-mcp-plan-render file "ascii")))
-    (should (string-match-p "a --> b" (denote-mcp-plan-render file "mermaid")))
-    (should-error (denote-mcp-plan-render file "svg"))
+    (should (string-match-p "| 2 +| \\[\\[#b\\]\\|| 2 | \\[\\[#b\\]" (denote-workflow-plan-render file)))
+    (should (string-match-p "Round 2\n  b \\[TODO\\] <- a" (denote-workflow-plan-render file "ascii")))
+    (should (string-match-p "a --> b" (denote-workflow-plan-render file "mermaid")))
+    (should-error (denote-workflow-plan-render file "svg"))
     (with-current-buffer (find-file-noselect file)
       (goto-char (point-max))
       (insert "\n#+begin: denote-plan-dag :format mermaid\n#+end:\n")
@@ -429,7 +429,7 @@ Body.
 
 (ert-deftest test-denote-workflow-plan/failed-update-changes-nothing ()
   (test-denote-plan--with-note test-denote-plan--depends-note
-    (should-error (denote-mcp-plan-update
+    (should-error (denote-workflow-plan-update
                    file :transitions '(("a" . "DONE"))
                    :notes '(("no such heading" . "text"))))
     (with-current-buffer (find-file-noselect file)
@@ -440,11 +440,54 @@ Body.
   (let ((org-todo-keywords '((sequence "TODO" "|" "DONE(d!)")))
         (org-log-into-drawer t))
     (test-denote-plan--with-note test-denote-plan--depends-note
-      (denote-mcp-plan-update file :transitions '(("a" . "DONE")))
+      (denote-workflow-plan-update file :transitions '(("a" . "DONE")))
       (should-not (memq 'org-add-log-note (default-value 'post-command-hook)))
       (with-current-buffer (find-file-noselect file)
         (should-not (buffer-modified-p))
         (should (string-match-p "State \"DONE\"" (buffer-string)))))))
+
+(ert-deftest test-denote-workflow-plan/org-keywords-ignore-src-blocks ()
+  (let ((content (concat "#+title: Header Test\n"
+                         "#+identifier: 20260101T000000\n"
+                         "#+signature: 7a\n"
+                         "#+execution_status: proposed\n"
+                         "#+started:\n"
+                         "\n"
+                         "* Example\n"
+                         "#+begin_src org\n"
+                         "#+signature: fake\n"
+                         "#+execution_status: fake\n"
+                         "#+end_src\n")))
+    (test-denote-plan--with-note content
+      (with-current-buffer (find-file-noselect file)
+        (should (equal (denote-mcp--org-keyword-value "signature") "7a"))
+        (should (equal (denote-mcp--org-keyword-value "execution_status") "proposed"))
+        (denote-workflow-plan--set-execution-status-here "in-progress")
+        (should (equal (denote-mcp--org-keyword-value "execution_status") "in-progress"))
+        (should (string-match-p "#\\+signature: fake" (buffer-string)))
+        (should (string-match-p "#\\+execution_status: fake" (buffer-string)))))))
+
+(ert-deftest test-denote-workflow-plan/tracker-move-preserves-kill-ring ()
+  (let ((content (concat "#+title: Tracker\n"
+                         "* Tasks\n"
+                         "** Alpha\n"
+                         "*** TODO [#B] Move me\n"
+                         ":PROPERTIES:\n"
+                         ":ID: move-me\n"
+                         ":END:\n"
+                         "Task body.\n"
+                         "** Beta\n"))
+        (kill-ring (list "keep-me")))
+    (test-denote-plan--with-note content
+      (denote-workflow-tracker-move file "move-me" "Beta")
+      (should (equal kill-ring '("keep-me")))
+      (with-current-buffer (find-file-noselect file)
+        (let ((pos (org-find-property "ID" "move-me")))
+          (should pos)
+          (goto-char pos)
+          (should (= (org-current-level) 3))
+          (should (equal (org-get-outline-path) '("Tasks" "Beta")))
+          (should (string-match-p "Task body\\." (buffer-string))))))))
 
 (provide 'test-denote-workflow-plan)
 ;;; test-denote-workflow-plan.el ends here

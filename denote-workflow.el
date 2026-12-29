@@ -9,15 +9,33 @@
 
 (declare-function mcpkit-set-service-enabled-predicate "mcpkit" (service predicate))
 
+(defgroup denote-workflow nil
+  "Plan, report, and tracker workflows built on Denote."
+  :group 'denote-mcp
+  :prefix "denote-workflow-")
+
 (defcustom denote-workflow-enabled t
   "Whether loading denote-workflow registers its MCP service."
   :type 'boolean
-  :group 'denote-mcp)
+  :group 'denote-workflow)
 
-(defcustom denote-mcp-executed-keyword "x"
+(defcustom denote-workflow-executed-keyword "x"
   "Filetag applied to mark a plan note as executed/implemented."
   :type 'string
-  :group 'denote-mcp)
+  :group 'denote-workflow)
+
+(defcustom denote-workflow-project-tags
+  '("casap" "asq" "sardis" "denote" "odem" "emacs" "singing" "politics"
+    "fiction" "knitting" "essay")
+  "Project tags that must agree between a parent note and its new child."
+  :type '(repeat string)
+  :group 'denote-workflow)
+
+(defcustom denote-workflow-capture-target-keys
+  '("artt" "art" "att" "at")
+  "Ordered `orgx-mcp-capture-target' keys for standing plan/tracker TODOs."
+  :type '(repeat string)
+  :group 'denote-workflow)
 
 (when denote-workflow-enabled
   (unless (mcpkit-get-service 'denote-workflow)
@@ -27,9 +45,9 @@
     (mcpkit-set-service-enabled-predicate
      (mcpkit-get-service 'denote-workflow) (lambda () denote-workflow-enabled))))
 
-(defun denote-mcp--mark-executed (file)
+(defun denote-workflow--mark-executed (file)
   "Mark FILE executed: add the executed keyword, drop `done', set status."
-  (let* ((kw denote-mcp-executed-keyword)
+  (let* ((kw denote-workflow-executed-keyword)
          (raw (denote-retrieve-filename-keywords-as-list file)))
     (if (and (member kw raw) (not (member "done" raw)))
         (list :path file :status "already_marked")
@@ -37,14 +55,21 @@
              (new-kws (cons kw clean)))
         (denote-mcp-mutating
          (denote-mcp--with-visited file
-           (goto-char (point-min))
-           (when (re-search-forward "^#\\+filetags:.*" nil t)
-             (replace-match (format "#+filetags:   :%s:" (mapconcat #'identity new-kws ":"))))
-           (goto-char (point-min))
-           (when (re-search-forward "^#\\+execution_status:[ \t]*.*$" nil t)
-             (replace-match "#+execution_status: complete"))
-           (when (derived-mode-p 'org-mode)
-             (ignore-errors (org-element-cache-reset)))
+           (if (derived-mode-p 'org-mode)
+               (progn
+                 (when (denote-mcp--org-keyword-entry "filetags")
+                   (denote-mcp--org-set-keyword
+                    "filetags" (format ":%s:" (mapconcat #'identity new-kws ":"))
+                    nil "   "))
+                 (when (denote-mcp--org-keyword-entry "execution_status")
+                   (denote-mcp--org-set-keyword "execution_status" "complete"))
+                 (ignore-errors (org-element-cache-reset)))
+             (goto-char (point-min))
+             (when (re-search-forward "^#\\+filetags:.*" nil t)
+               (replace-match (format "#+filetags:   :%s:" (mapconcat #'identity new-kws ":"))))
+             (goto-char (point-min))
+             (when (re-search-forward "^#\\+execution_status:[ \t]*.*$" nil t)
+               (replace-match "#+execution_status: complete")))
            (save-buffer))
          (let ((new-path (denote-rename-file file 'keep-current new-kws 'keep-current 'keep-current 'keep-current)))
            (list :path new-path :status "marked" :keywords new-kws)))))))
@@ -59,7 +84,7 @@
   (let ((run (lambda (target)
                (let ((file (denote-mcp--find-file target)))
                  (unless file (error "Note not found for: %s" target))
-                 (denote-mcp--mark-executed file)))))
+                 (denote-workflow--mark-executed file)))))
     (if (plist-get args :files)
         (list :results (vconcat (mapcar run (denote-mcp--list (plist-get args :files)))))
       (funcall run (plist-get args :file_or_slug))))))

@@ -35,7 +35,7 @@
 (declare-function orgx-mcp-close-task "orgx-mcp" (file))
 (declare-function orgx-mcp--target-file "orgx-mcp" (target))
 
-(defconst denote-mcp-notes-types
+(defconst denote-workflow-notes-types
   '((plan :tags ("agent" "plan") :template plan :capture t)
     (report :tags ("agent" "report") :template nil :capture nil)
     (tracker :tags ("agent" "tracker") :template tracker :capture t))
@@ -48,7 +48,6 @@
                                :keywords (:type "array" :items (:type "string") :description "List of tag strings")
                                :sequence (:type "string" :description "Optional Folgezettel sequence (e.g. '3a1')")
                                :content (:type "string" :description "Initial note content body")
-                               :include_skeleton (:type "boolean" :description "Plans only: emit the canonical sections and sample tasks when content is omitted (default false)")
                                :file_type (:type "string" :enum ["org" "markdown" "text"] :description "File type (default org)")
                                :date (:type "string" :description "Optional date string YYYY-MM-DD")
                                :type (:type "string" :enum ["plan" "report" "tracker"]
@@ -56,9 +55,9 @@
                                :capture (:type "boolean" :description "Typed notes only: override agenda capture; omitted preserves the type default")
                                :sequence_or_parent (:type "string" :description "Typed notes only: parent signature (next child) or an unused exact signature"))
                   :required ["title" "type"])
-  (denote-mcp-notes-create args))
+  (denote-workflow-notes-create args))
 
-(defun denote-mcp-notes--capture (id title)
+(defun denote-workflow-notes--capture (id title)
   "Capture a TODO linking denote ID (titled TITLE) to the active-plan index.
 Return t, or an error string when capture is unavailable or fails."
   (condition-case err
@@ -66,20 +65,20 @@ Return t, or an error string when capture is unavailable or fails."
         (require 'orgx-mcp)
         (orgx-capture-register-templates)
         (orgx-mcp-capture-run
-         (orgx-mcp-capture-target '("artt" "art" "att" "at"))
+         (orgx-mcp-capture-target denote-workflow-capture-target-keys)
          (format "TODO [[denote:%s][%s]]" id title))
         t)
     (error (error-message-string err))))
 
 ;;;###autoload
-(defun denote-mcp-notes-create (args)
-  "Create a typed note from the `denote_create_note' tool ARGS plist.
+(defun denote-workflow-notes-create (args)
+  "Create a typed note from the `denote_create_typed_note' tool ARGS plist.
 ARGS has :type (plan, report or tracker), :title and optional :content,
-:keywords (added to the type's tags), :include_skeleton, :file_type and
+:keywords (added to the type's tags), :file_type and
 :sequence_or_parent (a parent signature gets its next child, an unused
 signature is assigned as given)."
   (let* ((type (intern (plist-get args :type)))
-         (spec (or (alist-get type denote-mcp-notes-types)
+         (spec (or (alist-get type denote-workflow-notes-types)
                    (user-error "Unknown note type %S (plan, report or tracker)" type)))
          (tags (seq-uniq (append (plist-get spec :tags)
                                  (denote-mcp--list (plist-get args :keywords)))))
@@ -90,47 +89,49 @@ signature is assigned as given)."
          (content (plist-get args :content))
          (ft-str (plist-get args :file_type))
          (ft (if (and ft-str (string-prefix-p "markdown" ft-str)) 'markdown-yaml 'org))
-         (content (or content
-                      (and (eq type 'plan) (eq ft 'org)
-                           (eq (plist-get args :include_skeleton) t)
-                           denote-mcp-common--plan-skeleton)))
+         (tmpl (plist-get spec :template))
+         (denote-templates
+          (if tmpl
+              (cons (cons tmpl #'denote-workflow-common--plan-template)
+                    (assq-delete-all tmpl (copy-sequence denote-templates)))
+            denote-templates))
          (denote-directory (denote-mcp-get-directory))
          (captured nil) file-path id)
     (denote-mcp-mutating
      (save-window-excursion
-       (denote title (copy-sequence tags) ft nil nil (plist-get spec :template))
-       (when (eq ft 'org) (denote-mcp-common--normalize-frontmatter))
+       (denote title (copy-sequence tags) ft nil nil tmpl)
+       (when (eq ft 'org) (denote-workflow-common--normalize-frontmatter))
        (goto-char (point-max))
        (unless (bolp) (insert "\n"))
        (when content (insert content))
-       (when (eq ft 'org) (denote-mcp-common--normalize-property-drawers))
+       (when (eq ft 'org) (denote-workflow-common--normalize-property-drawers))
        (save-buffer)
-       (setq file-path (denote-mcp-common--place-in-sequence
+       (setq file-path (denote-workflow-common--place-in-sequence
                         (buffer-file-name) (plist-get args :sequence_or_parent) tags))
        ;; Sequence placement rewrites the frontmatter, so tidy it again.
        (when (eq ft 'org)
          (with-current-buffer (find-file-noselect file-path)
-           (denote-mcp-common--normalize-frontmatter)
+           (denote-workflow-common--normalize-frontmatter)
            (when (buffer-modified-p) (save-buffer))))
-       (setq denote-mcp-common--last-created-file file-path
-             denote-mcp-tracker--last-created-file
-             (if (eq type 'tracker) file-path denote-mcp-tracker--last-created-file)
+       (setq denote-workflow-common--last-created-file file-path
+             denote-workflow-tracker--last-created-file
+             (if (eq type 'tracker) file-path denote-workflow-tracker--last-created-file)
              id (and (string-match "\\([0-9]\\{8\\}T[0-9]\\{6\\}\\)"
                                    (file-name-nondirectory file-path))
                      (match-string 1 (file-name-nondirectory file-path))))
        (when capture
-         (setq captured (denote-mcp-notes--capture (or id (file-name-base file-path)) title)))))
+         (setq captured (denote-workflow-notes--capture (or id (file-name-base file-path)) title)))))
     (append (list :status "ok" :path file-path :id (or id "") :title title :type (symbol-name type))
             (when capture
               (list :todo_captured (if (eq captured t) t :json-false)
                     :todo_error (if (stringp captured) captured :null))))))
 
-(defun denote-mcp-notes--file (target)
+(defun denote-workflow-notes--file (target)
   "Resolve TARGET (path, denote ID or slug) to an existing note file."
   (or (denote-mcp--find-file target)
       (user-error "Note not found: %s" target)))
 
-(defmacro denote-mcp-notes--with-clean-org (file &rest body)
+(defmacro denote-workflow-notes--with-clean-org (file &rest body)
   "Run BODY on Org FILE without overwriting unsaved or stale buffers."
   (declare (indent 1))
   `(let ((visiting (get-file-buffer ,file)))
@@ -146,13 +147,13 @@ signature is assigned as given)."
           (widen)
           ,@body)))))
 
-(defun denote-mcp-notes--add-tasks (file tasks)
+(defun denote-workflow-notes--add-tasks (file tasks)
   "Add tracker TASKS (plists) to FILE; return the generated :ID: strings."
   (mapcar
    (lambda (task)
-     (let ((id (denote-mcp-tracker-next-id file (plist-get task :id_hint)))
+     (let ((id (denote-workflow-tracker-next-id file (plist-get task :id_hint)))
            (severity (plist-get task :severity)))
-       (denote-mcp-tracker-add-task
+       (denote-workflow-tracker-add-task
         file (plist-get task :category) id (plist-get task :title)
         (or (plist-get task :status) "TODO") (or (plist-get task :priority) "B")
         (when severity (list (cons "SEVERITY" severity)))
@@ -206,16 +207,16 @@ signature is assigned as given)."
                                :execution_status (:type "string" :description "proposed, in-progress, complete, blocked or abandoned. Marking complete needs user confirmation first; prefer denote_close_note.")
                                :mark_executed (:type "boolean" :description "Tag x when all plan tasks are done (default false)"))
                   :required ["note"])
-  (let* ((file (denote-mcp-notes--file (plist-get args :note)))
+  (let* ((file (denote-workflow-notes--file (plist-get args :note)))
          (added nil))
     (let ((result
-           (denote-mcp-plan-update
+           (denote-workflow-plan-update
             file
             :before (lambda ()
-                      (setq added (denote-mcp-notes--add-tasks
+                      (setq added (denote-workflow-notes--add-tasks
                                    file (denote-mcp--list (plist-get args :add_tasks))))
                       (dolist (r (denote-mcp--list (plist-get args :results)))
-                        (denote-mcp-tracker-append-result
+                        (denote-workflow-tracker-append-result
                          file (plist-get r :id) (plist-get r :text) (plist-get r :label))))
             :transitions (mapcar (lambda (tr) (cons (plist-get tr :id) (plist-get tr :status)))
                                  (denote-mcp--list (plist-get args :transitions)))
@@ -244,8 +245,8 @@ signature is assigned as given)."
   :input-schema '(:type "object"
 			:properties (:note (:type "string" :description "Plan file path, denote ID, or slug"))
 			:required ["note"])
-  (let* ((file (denote-mcp-notes--file (plist-get args :note)))
-         (r (denote-mcp-plan-next-tasks file)))
+  (let* ((file (denote-workflow-notes--file (plist-get args :note)))
+         (r (denote-workflow-plan-next-tasks file)))
     (list :status "ok" :file file
           :ready (vconcat (plist-get r :ready))
           :rounds (vconcat (mapcar (lambda (rd) (list :round (plist-get rd :round)
@@ -255,24 +256,19 @@ signature is assigned as given)."
                           (plist-get r :counts)))))
 
 ;;;###autoload
-(defun denote-mcp-notes-plan-close-status (note)
+(defun denote-workflow-notes-plan-close-status (note)
   "Return close-readiness status plist for Denote plan NOTE.
 Keys: `:ready' (non-nil when all tasks are DONE and status is not
 `complete'), `:file', `:id', `:execution-status', `:open-count', and
 `:question-count'.  Does not modify NOTE."
-  (let* ((file (denote-mcp-notes--file note))
+  (let* ((file (denote-workflow-notes--file note))
          (identity (denote-mcp--note-from-path file))
          (exec-status (with-current-buffer (find-file-noselect file)
-                        (save-excursion
-                          (goto-char (point-min))
-                          (when (re-search-forward
-                                 "^#\\+execution_status:[ \t]*\\(.*?\\)[ \t]*$"
-                                 nil t)
-                            (string-trim (match-string-no-properties 1))))))
-         (next (denote-mcp-plan-next-tasks file))
+                        (denote-mcp--org-keyword-value "execution_status")))
+         (next (denote-workflow-plan-next-tasks file))
          (counts (plist-get next :counts))
          (open-count 0)
-         (question-count (length (denote-mcp-plan-unresolved-questions file))))
+         (question-count (length (denote-workflow-plan-unresolved-questions file))))
     (dolist (pair counts)
       (unless (member (car pair) '("DONE" "CANCELED" "CANCELLED"))
         (setq open-count (+ open-count (cdr pair)))))
@@ -286,7 +282,7 @@ Keys: `:ready' (non-nil when all tasks are DONE and status is not
           :question-count question-count)))
 
 ;;;###autoload
-(cl-defun denote-mcp-notes-close
+(cl-defun denote-workflow-notes-close
     (note &key confirmed (resolve-questions t) (close-agenda t) (mark-executed t))
   "Close Denote plan or tracker NOTE and return structured effect results.
 Requires CONFIRMED to be t.  RESOLVE-QUESTIONS sweeps remaining
@@ -296,11 +292,11 @@ MARK-EXECUTED tags the note `x' and renames the file when non-nil."
   (unless (eq confirmed t)
     (user-error
      "Closing a note needs explicit user confirmation; pass confirmed true only after asking"))
-  (let* ((file (denote-mcp-notes--file note))
+  (let* ((file (denote-workflow-notes--file note))
          (identity (denote-mcp--note-from-path file))
          (effects nil)
          (failed nil))
-    (denote-mcp-notes--with-clean-org file
+    (denote-workflow-notes--with-clean-org file
       (when (not resolve-questions)
         (org-map-entries
          (lambda ()
@@ -322,17 +318,18 @@ MARK-EXECUTED tags the note `x' and renames the file when non-nil."
             (condition-case error-data
                 (progn
                   (pcase effect
-                    ('resolve_questions (denote-mcp-plan-sweep-open-questions file))
-                    ('execution_status (denote-mcp-plan-set-execution-status file "complete"))
+                    ('resolve_questions (denote-workflow-plan-sweep-open-questions file))
+                    ('execution_status (denote-workflow-plan-set-execution-status file "complete"))
                     ('close_agenda
                      (unless (fboundp 'orgx-mcp-close-task)
                        (error "Agenda close capability unavailable"))
                      (let ((agenda (orgx-mcp--target-file
-                                    (orgx-mcp-capture-target '("artt" "art" "att" "at")))))
-                       (denote-mcp-notes--with-clean-org agenda
+                                    (orgx-mcp-capture-target
+                                     denote-workflow-capture-target-keys))))
+                       (denote-workflow-notes--with-clean-org agenda
                          (orgx-mcp-close-task file))))
                     ('mark_executed
-                     (setq file (or (plist-get (denote-mcp--mark-executed file) :path) file))))
+                     (setq file (or (plist-get (denote-workflow--mark-executed file) :path) file))))
                   (push (list :effect (symbol-name effect) :status "applied") effects))
               (error
                (setq failed t
@@ -344,7 +341,7 @@ MARK-EXECUTED tags the note `x' and renames the file when non-nil."
           :id (and identity (denote-mcp--note-id identity))
           :effects (vconcat (nreverse effects)))))
 
-(defun denote-mcp-notes--open-candidates ()
+(defun denote-workflow-notes--open-candidates ()
   "Return an alist of (LABEL . FILE) for plans and trackers not yet executed."
   (let (alist)
     (dolist (type '("plan" "tracker"))
@@ -359,10 +356,10 @@ MARK-EXECUTED tags the note `x' and renames the file when non-nil."
                   alist)))))
     (nreverse alist)))
 
-(defun denote-mcp-notes--read-closable ()
+(defun denote-workflow-notes--read-closable ()
   "Prompt for a plan or tracker file to close.
 Default to the current buffer's file when it is a plan or tracker."
-  (let* ((candidates (or (denote-mcp-notes--open-candidates)
+  (let* ((candidates (or (denote-workflow-notes--open-candidates)
                          (user-error "No open plans or trackers")))
          (current (and buffer-file-name
                        (rassoc (expand-file-name buffer-file-name) candidates)))
@@ -371,18 +368,18 @@ Default to the current buffer's file when it is a plan or tracker."
     (cdr (assoc choice candidates))))
 
 ;;;###autoload
-(defun denote-mcp-notes-close-plan (note &optional sweep-p)
+(defun denote-workflow-notes-close-plan (note &optional sweep-p)
   "Interactively close the plan or tracker NOTE after confirmation.
 This is the stateless counterpart of `agent-shell-queue-close-active-plan':
 NOTE is chosen explicitly rather than read from buffer state.  With
 prefix argument SWEEP-P, sweep unresolved questions to ANSWERED;
 otherwise unresolved questions block the closeout.  Return the
-`denote-mcp-notes-close' result plist."
-  (interactive (list (denote-mcp-notes--read-closable) current-prefix-arg))
+`denote-workflow-notes-close' result plist."
+  (interactive (list (denote-workflow-notes--read-closable) current-prefix-arg))
   (unless (y-or-n-p (format "Close %s (tag x, rename, close agenda task)? "
-                            (file-name-nondirectory (denote-mcp-notes--file note))))
+                            (file-name-nondirectory (denote-workflow-notes--file note))))
     (user-error "Closeout cancelled"))
-  (let ((res (denote-mcp-notes-close note :confirmed t
+  (let ((res (denote-workflow-notes-close note :confirmed t
                                      :resolve-questions (and sweep-p t))))
     (message "Closed %s: %s" (plist-get res :path) (plist-get res :status))
     res))
@@ -394,29 +391,25 @@ otherwise unresolved questions block the closeout.  Return the
                                :format (:type "string" :enum ["table" "ascii" "mermaid"] :description "Default table")
                                :include_done (:type "boolean" :description "Include finished tasks (default false)"))
                   :required ["note"])
-  (let ((file (denote-mcp-notes--file (plist-get args :note))))
+  (let ((file (denote-workflow-notes--file (plist-get args :note))))
     (list :status "ok" :file file
-          :rendered (denote-mcp-plan-render file (plist-get args :format)
+          :rendered (denote-workflow-plan-render file (plist-get args :format)
                                             (eq (plist-get args :include_done) t)))))
 
-(defun denote-mcp-notes--frontmatter-end ()
+(defun denote-workflow-notes--frontmatter-end ()
   "Return the position after the leading `#+key:' lines of the current buffer."
-  (save-excursion
-    (goto-char (point-min))
-    (while (looking-at-p "#\\+[A-Za-z_]+:")
-      (forward-line 1))
-    (point)))
+  (denote-mcp--org-header-end))
 
 ;;;###autoload
-(cl-defun denote-mcp-notes-replace-body (note content &key (preserve-frontmatter t) dry-run)
+(cl-defun denote-workflow-notes-replace-body (note content &key (preserve-frontmatter t) dry-run)
   "Replace the body of Org NOTE with CONTENT and save.
 The leading `#+key:' lines survive unless PRESERVE-FRONTMATTER is nil.
 With DRY-RUN, report the sizes without touching the note.  Refuse
 modified or stale buffers."
-  (let ((file (denote-mcp-notes--file note)))
-    (denote-mcp-notes--with-clean-org file
+  (let ((file (denote-workflow-notes--file note)))
+    (denote-workflow-notes--with-clean-org file
       (let* ((start (if preserve-frontmatter
-                        (denote-mcp-notes--frontmatter-end)
+                        (denote-workflow-notes--frontmatter-end)
                       (point-min)))
              (old (- (point-max) start))
              (body (concat (if (> start (point-min)) "\n" "")
@@ -428,7 +421,7 @@ modified or stale buffers."
             (goto-char start)
             (unless (bolp) (insert "\n"))
             (insert body)
-            (denote-mcp-common--normalize-property-drawers))
+            (denote-workflow-common--normalize-property-drawers))
           (save-buffer))
         (list :status "ok" :path file :dry_run (if dry-run t :json-false)
               :old_chars old :new_chars (length body))))))
@@ -442,7 +435,7 @@ modified or stale buffers."
                                :preserve_frontmatter (:type "boolean" :description "Keep leading #+ lines (default true)")
                                :dry_run (:type "boolean" :description "Report sizes without writing (default false)"))
                   :required ["content"])
-  (denote-mcp-notes-replace-body
+  (denote-workflow-notes-replace-body
    (or (plist-get args :note) (plist-get args :file_or_slug)
        (user-error "Supply note or file_or_slug"))
    (plist-get args :content)
@@ -456,11 +449,11 @@ modified or stale buffers."
                   :properties (:note (:type "string" :description "Plan file path, denote ID, or slug")
                                :fix (:type "boolean" :description "First apply safe fixes: frontmatter spacing, inline drawers, unpinned priorities, paragraph fill (default false)"))
                   :required ["note"])
-  (let ((file (denote-mcp-notes--file (plist-get args :note))))
+  (let ((file (denote-workflow-notes--file (plist-get args :note))))
     (when (eq (plist-get args :fix) t)
-      (denote-mcp-notes--with-clean-org file
-        (denote-mcp-validate-fix-plan file)))
-    (denote-mcp-validate-plan file)))
+      (denote-workflow-notes--with-clean-org file
+        (denote-workflow-validate-fix-plan file)))
+    (denote-workflow-validate-plan file)))
 
 (mcpkit-register-tool 'denote_close_note 'denote-workflow
   :description "Close a plan or tracker note: answer remaining questions, set execution_status complete, close its agentic.org TODO, tag it x (renames the file). Irreversible-ish and user-visible: only call after the user explicitly confirmed completion, and pass confirmed true."
@@ -480,7 +473,7 @@ modified or stale buffers."
         (mark-ex (if (plist-member args :mark_executed)
                      (eq (plist-get args :mark_executed) t)
                    t)))
-    (denote-mcp-notes-close (plist-get args :note)
+    (denote-workflow-notes-close (plist-get args :note)
                             :confirmed (plist-get args :confirmed)
                             :resolve-questions resolve-q
                             :close-agenda close-ag
@@ -493,7 +486,7 @@ modified or stale buffers."
 					   :status (:type "string")
 					   :category (:type "string"))
 			:required ["note"])
-  (let ((file (denote-mcp-notes--file (plist-get args :note))))
+  (let ((file (denote-workflow-notes--file (plist-get args :note))))
     (denote-mcp-silently
      (with-current-buffer (find-file-noselect file)
        (unless (derived-mode-p 'org-mode)
@@ -514,7 +507,7 @@ modified or stale buffers."
              (org-narrow-to-subtree))
            (list :status "ok" :path file
                  :tasks (if tasks-position
-                            (vconcat (denote-mcp-tracker-list
+                            (vconcat (denote-workflow-tracker-list
                                       file (plist-get args :status)
                                       (plist-get args :category)))
                           []))))))))
@@ -525,17 +518,17 @@ modified or stale buffers."
 			:properties (:note (:type "string") :id (:type "string")
 					   :title (:type "string") :category (:type "string"))
 			:required ["note" "id"])
-  (let* ((file (denote-mcp-notes--file (plist-get args :note)))
+  (let* ((file (denote-workflow-notes--file (plist-get args :note)))
          (id (plist-get args :id)))
     (unless (or (plist-get args :title) (plist-get args :category))
       (user-error "Supply title or category"))
-    (denote-mcp-notes--with-clean-org file
+    (denote-workflow-notes--with-clean-org file
 				      (atomic-change-group
 					(cl-letf (((symbol-function 'save-buffer) #'ignore))
 						 (when (plist-get args :title)
-						   (denote-mcp-tracker-retitle file id (plist-get args :title)))
+						   (denote-workflow-tracker-retitle file id (plist-get args :title)))
 						 (when (plist-get args :category)
-						   (denote-mcp-tracker-move file id (plist-get args :category)))))
+						   (denote-workflow-tracker-move file id (plist-get args :category)))))
 				      (save-buffer))
     (list :status "ok" :path file :id id)))
 

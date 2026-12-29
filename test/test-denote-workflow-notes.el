@@ -23,7 +23,7 @@
           (denote-directory dir)
           (captured nil))
      (unwind-protect
-         (cl-letf (((symbol-function 'denote-mcp-notes--capture)
+         (cl-letf (((symbol-function 'denote-workflow-notes--capture)
                     (lambda (id title) (push (cons id title) captured) t)))
            ,@body)
        (dolist (b (buffer-list))
@@ -65,17 +65,31 @@
         (should (string-match-p "^#\\+signature: +7\n#\\+execution_status:" (buffer-string)))
         (should (string-match-p "^#\\+finished:\n\n\\* Overview" (buffer-string)))))))
 
-(ert-deftest test-denote-notes/create-plan-skeleton ()
+(ert-deftest test-denote-notes/no-embedded-plan-skeleton ()
   (test-denote-notes--with-dir
-    (let ((path (plist-get (test-denote-notes--call
-                            "denote_create_typed_note" :title "Skeleton" :type "plan"
-                            :include_skeleton t)
-                           :path)))
+    (let* ((schema (plist-get
+                    (mcpkit-tool-input-schema
+                     (gethash "denote_create_typed_note"
+                              (mcpkit-service-tools
+                               (mcpkit-get-service 'denote-workflow))))
+                    :properties))
+           (path (plist-get (test-denote-notes--call
+                             "denote_create_typed_note" :title "Blank" :type "plan")
+                            :path)))
+      (should-not (plist-member schema :include_skeleton))
+      (should-not (boundp 'denote-workflow-common--plan-skeleton))
       (with-temp-buffer
         (insert-file-contents path)
-        (should (string-match-p "^#\\+finished:\n\n\\* Overview" (buffer-string)))
-        (should (search-forward ":DEPENDS: task-one" nil t))
-        (should-not (string-match-p "Execution Plan\\|Rounds:" (buffer-string)))))))
+        (should (string-match-p "^#\\+execution_status: proposed" (buffer-string)))
+        (should-not (string-match-p "\\* Overview" (buffer-string)))))))
+
+(ert-deftest test-denote-notes/register-templates-explicit ()
+  (let ((denote-templates nil))
+    (denote-workflow-register-templates)
+    (should (eq (alist-get 'plan denote-templates)
+                #'denote-workflow-common--plan-template))
+    (should (eq (alist-get 'tracker denote-templates)
+                #'denote-workflow-common--plan-template))))
 
 (ert-deftest test-denote-notes/replace-body-and-scoped-verify ()
   (test-denote-notes--with-dir
@@ -168,22 +182,22 @@
                                   "** QUESTION Open fork? :question:\n"
                                   "* Feedback\n")))
            (path (plist-get res :path))
-           (status (denote-mcp-notes-plan-close-status path)))
+           (status (denote-workflow-notes-plan-close-status path)))
       (should (plist-get status :ready))
       (should (= (plist-get status :open-count) 0))
       (should (= (plist-get status :question-count) 1))
       ;; Confirmation guard
-      (should-error (denote-mcp-notes-close path :confirmed nil))
+      (should-error (denote-workflow-notes-close path :confirmed nil))
       ;; Strict close fails when QUESTION remains unresolved
-      (should-error (denote-mcp-notes-close path :confirmed t :resolve-questions nil))
+      (should-error (denote-workflow-notes-close path :confirmed t :resolve-questions nil))
       ;; Sweep close succeeds and marks complete + :x:
-      (let ((closed (denote-mcp-notes-close path :confirmed t
+      (let ((closed (denote-workflow-notes-close path :confirmed t
                                             :resolve-questions t
                                             :close-agenda nil
                                             :mark-executed t)))
         (should (equal (plist-get closed :status) "ok"))
         (should (string-match-p "__agent_plan_x" (plist-get closed :path)))
-        (should-not (plist-get (denote-mcp-notes-plan-close-status
+        (should-not (plist-get (denote-workflow-notes-plan-close-status
                                 (plist-get closed :path))
                                :ready))))))
 
@@ -193,21 +207,21 @@
                              "denote_create_typed_note" :title "Interactive close"
                              :type "plan" :content "* Tasks\n* Feedback\n")
                             :path))
-           (cands (denote-mcp-notes--open-candidates)))
+           (cands (denote-workflow-notes--open-candidates)))
       (should (= (length cands) 1))
       (should (equal (cdar cands) path))
       ;; Declining the prompt leaves the note untouched.
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) nil)))
-        (should-error (denote-mcp-notes-close-plan path) :type 'user-error)
+        (should-error (denote-workflow-notes-close-plan path) :type 'user-error)
         (should (file-exists-p path)))
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
                 ((symbol-function 'orgx-mcp-capture-target) (lambda (_) nil))
                 ((symbol-function 'orgx-mcp--target-file) (lambda (_) path))
                 ((symbol-function 'orgx-mcp-close-task) #'ignore))
-        (let ((res (denote-mcp-notes-close-plan path t)))
+        (let ((res (denote-workflow-notes-close-plan path t)))
           (should (equal (plist-get res :status) "ok"))
           (should (string-match-p "__agent_plan_x" (plist-get res :path)))
-          (should-not (denote-mcp-notes--open-candidates)))))))
+          (should-not (denote-workflow-notes--open-candidates)))))))
 
 (provide 'test-denote-workflow-notes)
 ;;; test-denote-workflow-notes.el ends here

@@ -26,7 +26,7 @@ Instead of invoking shell-heavy =emacsclient --eval= subshells with brittle quot
 - ~denote_find_authorship~: Find the earliest commit (all refs, all files) that introduced a phrase, to recover real authorship dates after migrations stamped notes with the migration date. Use ~show=true~ to verify; reused prose can match falsely.
 
 ** Reading & Authoring
-- ~denote_get_metadata~: Retrieve structured metadata (id, sequence, title, tags, date, execution status).
+- ~denote_get_metadata~: Retrieve structured metadata (id, sequence, title, tags, date).
 - ~denote_read_note~: Safely read note text content with UTF-8 encoding and optional byte truncation; ~include_metadata~ returns the metadata too.
 - ~denote_create_note~: Create a new note with title, tags, sequence signature, and body.
 - ~denote_append_body~: Append text to a note.  For Org notes, ~target_heading~ or ~custom_id~ selects a unique heading; body text is inserted before its child headings.  Without a target, text is appended at the end of the note.

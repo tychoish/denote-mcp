@@ -26,7 +26,7 @@
 (defun test-denote-validate--rules (file)
   "Return the error rules reported for FILE."
   (mapcar (lambda (f) (plist-get f :rule))
-          (plist-get (denote-mcp-validate-plan file) :errors)))
+          (plist-get (denote-workflow-validate-plan file) :errors)))
 
 (ert-deftest test-denote-workflow-validate/reports-structural-errors ()
   (test-denote-validate--with-file
@@ -92,7 +92,7 @@ a source line that is also deliberately much longer than the fill column and mus
 :DEPENDS: a
 :END:
 "
-    (denote-mcp-validate-fix-plan file)
+    (denote-workflow-validate-fix-plan file)
     (let ((fixed (with-temp-buffer (insert-file-contents file) (buffer-string))))
       (dolist (rule '("frontmatter-blank-line" "first-heading-spacing"))
         (should-not (member rule (test-denote-validate--rules file))))
@@ -101,7 +101,7 @@ a source line that is also deliberately much longer than the fill column and mus
       (should (seq-every-p (lambda (line)
                              (or (< (length line) 80) (string-prefix-p "a source" line)))
                            (split-string fixed "\n")))
-      (denote-mcp-validate-fix-plan file)
+      (denote-workflow-validate-fix-plan file)
       (should (equal fixed (with-temp-buffer (insert-file-contents file) (buffer-string)))))))
 
 (ert-deftest test-denote-workflow-validate/example-plan-passes ()

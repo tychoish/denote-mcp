@@ -68,7 +68,7 @@
                   :capture :json-false)))
      (should (file-exists-p (plist-get result :path)))
      (should-not captured))
-   (cl-letf (((symbol-function 'denote-mcp-notes--capture)
+   (cl-letf (((symbol-function 'denote-workflow-notes--capture)
               (lambda (&rest _arguments) "capture unavailable")))
      (let ((result (test-denote-notes--call
                     "denote_create_typed_note" :title "Capture failure"
@@ -130,7 +130,7 @@
                                   keys))))
               ((symbol-function 'orgx-mcp-capture-run)
                (lambda (target &rest _args) (setq captured target))))
-      (should (eq t (denote-mcp-notes--capture "20261219T120000" "Plan")))
+      (should (eq t (denote-workflow-notes--capture "20261219T120000" "Plan")))
       (should (equal requested-keys '("artt" "art" "att" "at")))
       (should (equal captured '(file "/tmp/active-plans.org"))))))
 
@@ -177,7 +177,7 @@
 				    (lambda (_file) (setq agenda-called t)))
 				   ((symbol-function 'orgx-mcp--target-file) (lambda (_target) file))
 				   ((symbol-function 'orgx-mcp-capture-target) #'ignore)
-				   ((symbol-function 'denote-mcp--mark-executed)
+				   ((symbol-function 'denote-workflow--mark-executed)
 				    (lambda (target) (setq tagged t) (list :path target))))
 			   (let ((result (test-denote-notes--call
 					  "denote_close_note" :note file :confirmed t)))
@@ -189,25 +189,25 @@
 
 (ert-deftest test-denote-workflow/readiness-excludes-active-and-blocked ()
   (test-aip--with-note file "plan"
-		       (denote-mcp-plan-update file :transitions '(("first" . "BLOCKED")))
-		       (should-not (plist-get (denote-mcp-plan-next-tasks file) :ready))
-		       (denote-mcp-plan-update file :transitions '(("first" . "INPROGRESS")))
-		       (should-not (plist-get (denote-mcp-plan-next-tasks file) :ready))
-		       (denote-mcp-plan-update file :transitions '(("first" . "DONE")))
+		       (denote-workflow-plan-update file :transitions '(("first" . "BLOCKED")))
+		       (should-not (plist-get (denote-workflow-plan-next-tasks file) :ready))
+		       (denote-workflow-plan-update file :transitions '(("first" . "INPROGRESS")))
+		       (should-not (plist-get (denote-workflow-plan-next-tasks file) :ready))
+		       (denote-workflow-plan-update file :transitions '(("first" . "DONE")))
 		       (should (equal (mapcar (lambda (task) (plist-get task :id))
-					      (plist-get (denote-mcp-plan-next-tasks file) :ready))
+					      (plist-get (denote-workflow-plan-next-tasks file) :ready))
 				      '("second")))))
 
 (ert-deftest test-denote-workflow/capture-load-error-retains-created-note ()
   (let ((real-require (symbol-function 'require))
-        (real-capture (symbol-function 'denote-mcp-notes--capture)))
+        (real-capture (symbol-function 'denote-workflow-notes--capture)))
     (test-denote-notes--with-dir
      (cl-letf (((symbol-function 'require)
                 (lambda (feature &rest arguments)
                   (if (eq feature 'orgx-mcp)
                       (error "Capture module cannot load")
                     (apply real-require feature arguments))))
-               ((symbol-function 'denote-mcp-notes--capture) real-capture))
+               ((symbol-function 'denote-workflow-notes--capture) real-capture))
        (let ((result (test-denote-notes--call
                       "denote_create_typed_note" :title "Saved despite load error"
                       :type "plan")))
@@ -273,7 +273,7 @@
 			   (goto-char (point-max))
 			   (insert feedback "Keep old inputs working.\n")
 			   (save-buffer))
-			 (denote-mcp-plan-update file :transitions '(("first" . "DONE")))
+			 (denote-workflow-plan-update file :transitions '(("first" . "DONE")))
 			 (dotimes (_iteration 2)
 			   (test-denote-notes--call "denote_next_tasks" :note file))
 			 (let ((content (test-aip--text file)))
@@ -286,7 +286,7 @@
   (test-aip--with-note file "tracker"
     (let ((renamed (replace-regexp-in-string "--sample" "--renamed" file)))
       (unwind-protect
-          (cl-letf (((symbol-function 'denote-mcp--mark-executed)
+          (cl-letf (((symbol-function 'denote-workflow--mark-executed)
                      (lambda (target)
                        (rename-file target renamed)
                        (set-visited-file-name renamed t)
