@@ -33,12 +33,6 @@ jobs:
           linters: "byte-compile checkdoc package-lint"
           required-linters: "byte-compile checkdoc package-lint"
 
-      - name: Install tree-sitter build tools
-        shell: bash
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends build-essential
-
       - name: Run Tests
         uses: tychoish/elisp-ci@v0.1.3
         with:
