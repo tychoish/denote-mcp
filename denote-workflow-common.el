@@ -12,7 +12,18 @@
 (require 'denote)
 (require 'denote-mcp)
 
-(defvar denote-workflow-project-tags)
+(defgroup denote-workflow nil
+  "Plan, report, and tracker workflows built on Denote."
+  :group 'denote-mcp
+  :prefix "denote-workflow-")
+
+(defcustom denote-workflow-project-tags
+  '("casap" "asq" "sardis" "denote" "odem" "emacs" "singing" "politics"
+    "fiction" "knitting" "essay")
+  "Project tags that must agree between a parent note and its new child."
+  :type '(repeat string)
+  :group 'denote-workflow)
+
 (defvar org-agenda-skip-function)
 (defvar org-agenda-skip-function-global)
 

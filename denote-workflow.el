@@ -10,11 +10,6 @@
 
 (declare-function mcpkit-set-service-enabled-predicate "mcpkit" (service predicate))
 
-(defgroup denote-workflow nil
-  "Plan, report, and tracker workflows built on Denote."
-  :group 'denote-mcp
-  :prefix "denote-workflow-")
-
 (defcustom denote-workflow-enabled t
   "Whether loading denote-workflow registers its MCP service."
   :type 'boolean
@@ -23,13 +18,6 @@
 (defcustom denote-workflow-executed-keyword "x"
   "Filetag applied to mark a plan note as executed/implemented."
   :type 'string
-  :group 'denote-workflow)
-
-(defcustom denote-workflow-project-tags
-  '("casap" "asq" "sardis" "denote" "odem" "emacs" "singing" "politics"
-    "fiction" "knitting" "essay")
-  "Project tags that must agree between a parent note and its new child."
-  :type '(repeat string)
   :group 'denote-workflow)
 
 (defcustom denote-workflow-capture-target-keys
