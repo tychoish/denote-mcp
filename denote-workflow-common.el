@@ -61,19 +61,91 @@ and keep one blank line between the frontmatter and the first heading."
                     (save-excursion (forward-line -1) (looking-at-p "^[ \t]*$")))
           (forward-line -1)
           (delete-line))))
-    (let ((first-heading
-           (let (pos)
-             (denote-workflow-common-map-entries
-              (lambda ()
-                (unless pos (setq pos (point))))
-              nil 'file)
-             pos)))
-      (when first-heading
+      (when-let* ((first-heading
+                   (let (pos)
+                     (denote-workflow-common-map-entries
+                      (lambda ()
+                        (unless pos (setq pos (point))))
+                      nil 'file)
+                     pos)))
         (goto-char first-heading)
         (when (and (not (bobp))
                    (save-excursion (forward-line -1)
                                    (not (looking-at-p "^[ \t]*$"))))
-          (insert "\n"))))))
+          (insert "\n")))))
+
+(defun denote-workflow-common--leading-properties-drawer ()
+  "Return the file-level `:PROPERTIES:' drawer element, or nil.
+Matches both `property-drawer' (at top of buffer) and generic `drawer'
+named PROPERTIES (which Org parses after leading `#+keyword:' lines)."
+  (when (derived-mode-p 'org-mode)
+    (save-excursion
+      (save-restriction
+        (widen)
+        (let* ((ast (org-element-parse-buffer 'element))
+               (top (car (org-element-contents ast))))
+          (when (eq (org-element-type top) 'section)
+            (seq-find
+             (lambda (el)
+               (or (eq (org-element-type el) 'property-drawer)
+                   (and (eq (org-element-type el) 'drawer)
+                        (string-equal-ignore-case
+                         (or (org-element-property :drawer-name el) "")
+                         "PROPERTIES"))))
+             (org-element-contents top))))))))
+
+(defun denote-workflow-common--drawer-property-entry (drawer key)
+  "Return plist for property KEY inside DRAWER, or nil.
+Matches KEY case-insensitively.  Keys: `:begin', `:end', `:key', `:value'."
+  (when-let* ((cbegin (org-element-property :contents-begin drawer))
+              (cend (org-element-property :contents-end drawer)))
+    (let ((want (upcase key))
+          (found nil))
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char cbegin)
+          (while (and (not found) (< (point) cend))
+            (when (looking-at "^:\\([A-Za-z0-9_-]+\\):[ \t]*\\(.*\\)$")
+              (when (string= (upcase (match-string-no-properties 1)) want)
+                (setq found
+                      (list :begin (line-beginning-position)
+                            :end (line-end-position)
+                            :key (match-string-no-properties 1)
+                            :value (string-trim (match-string-no-properties 2))))))
+            (forward-line 1))))
+      found)))
+
+(defun denote-workflow-common--execution-field-value (key)
+  "Return trimmed non-empty value for execution field KEY, or nil.
+Checks leading `#+KEY:' first, then a file-level `:PROPERTIES:' drawer."
+  (or (denote-mcp--org-keyword-value key)
+      (when-let* ((drawer (denote-workflow-common--leading-properties-drawer))
+                  (entry (denote-workflow-common--drawer-property-entry drawer key))
+                  (val (plist-get entry :value))
+                  ((not (string-empty-p val))))
+        val)))
+
+(defun denote-workflow-common--set-execution-field (key value)
+  "Update existing execution field KEY to VALUE, returning non-nil on change.
+Prefers leading `#+KEY:' keywords; falls back to an existing property
+in a file-level `:PROPERTIES:' drawer.  Returns nil if absent in both."
+  (cond
+   ((denote-mcp--org-keyword-entry key)
+    (denote-mcp--org-set-keyword key value)
+    t)
+   (t
+    (when-let* ((drawer (denote-workflow-common--leading-properties-drawer))
+                (entry (denote-workflow-common--drawer-property-entry drawer key))
+                (raw-key (plist-get entry :key)))
+      (save-excursion
+        (goto-char (plist-get entry :begin))
+        (delete-region (plist-get entry :begin) (plist-get entry :end))
+        (insert (if (or (null value) (string-empty-p value))
+                    (format ":%s:" raw-key)
+                  (format ":%s: %s" raw-key value))))
+      (ignore-errors (org-element-cache-reset))
+      t))))
 
 (defun denote-workflow-common--parse-inline-properties (props-raw)
   "Parse inline `:KEY: VALUE ...' string PROPS-RAW into an alist."

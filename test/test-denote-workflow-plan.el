@@ -467,6 +467,56 @@ Body.
         (should (string-match-p "#\\+signature: fake" (buffer-string)))
         (should (string-match-p "#\\+execution_status: fake" (buffer-string)))))))
 
+(ert-deftest test-denote-workflow-plan/execution-status-drawer-fallback ()
+  "Execution status helpers handle legacy file-level :PROPERTIES: drawers."
+  (let ((content (concat "#+title: Legacy Drawer\n"
+                         "#+identifier: 20260102T000000\n"
+                         "#+signature: 7b\n"
+                         "\n"
+                         ":PROPERTIES:\n"
+                         ":EXECUTION_STATUS: proposed\n"
+                         ":STARTED:\n"
+                         ":FINISHED:\n"
+                         ":END:\n"
+                         "\n"
+                         "* Tasks\n"
+                         "** DONE One\n"
+                         ":PROPERTIES:\n"
+                         ":CUSTOM_ID: one\n"
+                         ":END:\n"))
+        (ts-re "\\[[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\} [A-Za-z]+ [0-9]\\{2\\}:[0-9]\\{2\\}\\]"))
+    (test-denote-plan--with-note content
+      (with-current-buffer (find-file-noselect file)
+        (should (equal (denote-workflow-common--execution-field-value "execution_status")
+                       "proposed"))
+        (denote-workflow-plan--set-execution-status-here "in-progress")
+        (should (equal (denote-workflow-common--execution-field-value "execution_status")
+                       "in-progress"))
+        (should (string-match-p (concat "^:STARTED: " ts-re "$") (buffer-string)))
+        (should-not (string-match-p "^#\\+execution_status:" (buffer-string)))
+        (denote-workflow-plan--set-execution-status-here "complete")
+        (should (equal (denote-workflow-common--execution-field-value "execution_status")
+                       "complete"))
+        (should (string-match-p (concat "^:FINISHED: " ts-re "$") (buffer-string)))))
+    (test-denote-plan--with-note content
+      (let ((status (denote-workflow-notes-plan-close-status file)))
+        (should (equal (plist-get status :execution-status) "proposed"))
+        (should (plist-get status :ready))))
+    (test-denote-plan--with-note content
+      (let* ((res (denote-workflow--mark-executed file))
+             (new-file (plist-get res :path)))
+        (unwind-protect
+            (let ((text (test-aip--text new-file)))
+              (should (string-match-p "^:EXECUTION_STATUS: complete$" text))
+              (should-not (string-match-p "^#\\+execution_status:" text)))
+          (when-let* ((buf (and new-file (get-file-buffer new-file))))
+            (with-current-buffer buf (set-buffer-modified-p nil))
+            (kill-buffer buf)))))
+    (test-denote-plan--with-note "#+title: Plain Note\n\n* Body\n"
+      (with-current-buffer (find-file-noselect file)
+        (should-error (denote-workflow-plan--set-execution-status-here "complete")
+                      :type 'error)))))
+
 (ert-deftest test-denote-workflow-plan/tracker-move-preserves-kill-ring ()
   (let ((content (concat "#+title: Tracker\n"
                          "* Tasks\n"

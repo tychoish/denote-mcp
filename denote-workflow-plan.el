@@ -135,20 +135,19 @@ Returns the absolute file path."
     ("complete" "finished")))
 
 (defun denote-workflow-plan--set-execution-status-here (status)
-  "Set #+execution_status: to STATUS in the current buffer, stamping timestamps.
-Stamps #+started: the first time STATUS is \"in-progress\" and #+finished:
-the first time it is \"complete\"; an already stamped directive is left
-alone, so repeated calls are idempotent.  Other workflow states such as
-\"proposed\", \"in-review\", \"approved\", \"blocked\", and
-\"abandoned\" update #+execution_status: without modifying timestamps.
-Does not save."
-  (unless (denote-mcp--org-keyword-entry "execution_status")
-    (error "No #+execution_status: directive found"))
-  (denote-mcp--org-set-keyword "execution_status" status)
+  "Set execution status to STATUS in the current buffer, stamping timestamps.
+Updates `#+execution_status:' when present, or falls back to a file-level
+`:PROPERTIES:' drawer `:EXECUTION_STATUS:' property.  Stamps `started'
+the first time STATUS is \"in-progress\" and `finished' the first time
+it is \"complete\"; an already stamped field is left alone, so repeated
+calls are idempotent.  Other workflow states such as \"proposed\",
+\"in-review\", \"approved\", \"blocked\", and \"abandoned\" update status
+without modifying timestamps.  Does not save."
+  (unless (denote-workflow-common--set-execution-field "execution_status" status)
+    (error "No #+execution_status: directive or :EXECUTION_STATUS: property found"))
   (when-let* ((key (denote-workflow-plan--execution-stamp-key status))
-              (entry (denote-mcp--org-keyword-entry key))
-              ((string-empty-p (string-trim (or (plist-get entry :value) "")))))
-    (denote-mcp--org-set-keyword
+              ((null (denote-workflow-common--execution-field-value key))))
+    (denote-workflow-common--set-execution-field
      key (format-time-string "[%Y-%m-%d %a %H:%M]"))))
 
 ;;;###autoload

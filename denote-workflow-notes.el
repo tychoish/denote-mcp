@@ -264,7 +264,7 @@ Keys: `:ready' (non-nil when all tasks are DONE and status is not
   (let* ((file (denote-workflow-notes--file note))
          (identity (denote-mcp--note-from-path file))
          (exec-status (with-current-buffer (find-file-noselect file)
-                        (denote-mcp--org-keyword-value "execution_status")))
+                        (denote-workflow-common--execution-field-value "execution_status")))
          (next (denote-workflow-plan-next-tasks file))
          (counts (plist-get next :counts))
          (open-count 0)

@@ -6,6 +6,7 @@
 ;;; Code:
 
 (require 'denote-mcp)
+(require 'denote-workflow-common)
 
 (declare-function mcpkit-set-service-enabled-predicate "mcpkit" (service predicate))
 
@@ -61,8 +62,8 @@
                    (denote-mcp--org-set-keyword
                     "filetags" (format ":%s:" (mapconcat #'identity new-kws ":"))
                     nil "   "))
-                 (when (denote-mcp--org-keyword-entry "execution_status")
-                   (denote-mcp--org-set-keyword "execution_status" "complete"))
+                 (denote-workflow-common--set-execution-field
+                  "execution_status" "complete")
                  (ignore-errors (org-element-cache-reset)))
              (goto-char (point-min))
              (when (re-search-forward "^#\\+filetags:.*" nil t)
