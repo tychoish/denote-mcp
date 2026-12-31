@@ -539,5 +539,13 @@ Body.
           (should (equal (org-get-outline-path) '("Tasks" "Beta")))
           (should (string-match-p "Task body\\." (buffer-string))))))))
 
+(ert-deftest test-denote-workflow-plan/unresolved-questions-without-todo-keyword ()
+  (let ((org-todo-keywords '((sequence "TODO" "|" "DONE"))))
+    (test-denote-plan--with-note
+        "#+title: Sample\n\n* Open Questions\n** QUESTION Which way? :question:\n** QUESTIONfoo Not a question\n"
+      (let ((qs (denote-workflow-plan-unresolved-questions file)))
+        (should (= (length qs) 1))
+        (should (equal (plist-get (car qs) :title) "Which way?"))))))
+
 (provide 'test-denote-workflow-plan)
 ;;; test-denote-workflow-plan.el ends here

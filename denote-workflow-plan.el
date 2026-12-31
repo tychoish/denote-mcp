@@ -609,7 +609,9 @@ Reads `:title', `:id', `:optional', `:default', `:tagged-question', and
          (opt-val (and opt-prop (string-trim opt-prop)))
          (default-prop (org-entry-get (point) "DEFAULT"))
          (default-val (and default-prop (string-trim default-prop))))
-    (list :title (org-get-heading t t t t)
+    (list :title (replace-regexp-in-string
+                  "\\`QUESTION[ \t]+" ""
+                  (org-get-heading t t t t))
           :id (or (org-entry-get (point) "CUSTOM_ID")
                   (org-entry-get (point) "ID"))
           :optional (or (and (member "optional" tags) t)
@@ -650,7 +652,8 @@ Each plist contains `:title', `:id', `:optional', `:default',
         (let ((questions nil))
           (denote-workflow-common-map-entries
            (lambda ()
-             (when (equal (org-get-todo-state) "QUESTION")
+             (when (or (equal (org-get-todo-state) "QUESTION")
+                       (looking-at-p "^\\*+ +QUESTION\\(?:[ \t]\\|$\\)"))
                (push (denote-workflow-plan--question-metadata) questions)))
            nil 'file)
           (nreverse questions))))))
