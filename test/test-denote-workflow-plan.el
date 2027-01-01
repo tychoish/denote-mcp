@@ -547,5 +547,153 @@ Body.
         (should (= (length qs) 1))
         (should (equal (plist-get (car qs) :title) "Which way?"))))))
 
+(ert-deftest test-denote-workflow-plan/custom-id-only-next-tasks-and-update ()
+  "Plans with :CUSTOM_ID: and :DEPENDS: work with no Execution Plan table."
+  (let ((content (concat "#+title: Modern Plan\n"
+                         "#+filetags: :agent:plan:\n"
+                         "#+TODO: TODO INPROGRESS BLOCKED | DONE CANCELED\n"
+                         "#+TODO: QUESTION | ANSWERED\n"
+                         "#+execution_status: proposed\n\n"
+                         "* Tasks\n"
+                         "** TODO Silo module\n"
+                         ":PROPERTIES:\n"
+                         ":CUSTOM_ID: dw-silo-module\n"
+                         ":END:\n"
+                         "** TODO Router wiring\n"
+                         ":PROPERTIES:\n"
+                         ":CUSTOM_ID: dw-router\n"
+                         ":DEPENDS: dw-silo-module\n"
+                         ":END:\n"
+                         "** TODO Final smoke test\n"
+                         ":PROPERTIES:\n"
+                         ":CUSTOM_ID: dw-smoke\n"
+                         ":DEPENDS: dw-router\n"
+                         ":END:\n\n"
+                         "* Open Questions\n"
+                         "** QUESTION Keep cache? :question:\n")))
+    (test-denote-plan--with-note content
+      (let ((r (denote-workflow-plan-next-tasks file)))
+        (should (equal (mapcar (lambda (x) (plist-get x :id))
+                               (plist-get r :ready))
+                       '("dw-silo-module")))
+        (should (equal (plist-get r :rounds)
+                       '((:round 1 :ids ("dw-silo-module"))
+                         (:round 2 :ids ("dw-router"))
+                         (:round 3 :ids ("dw-smoke")))))
+        (should (= (alist-get "TODO" (plist-get r :counts) 0 nil #'equal) 3)))
+      (let ((u (denote-workflow-plan-update
+                file :transitions '(("dw-silo-module" . "INPROGRESS")))))
+        (should (= (plist-get u :applied) 1))
+        (should (= (plist-get u :total) 3))
+        (should (= (plist-get u :open) 3))
+        (should-not (plist-get u :all-done)))
+      (let ((r (denote-workflow-plan-next-tasks file)))
+        (should-not (plist-get r :ready))
+        (should (= (alist-get "INPROGRESS" (plist-get r :counts) 0 nil #'equal) 1))
+        (should (= (alist-get "TODO" (plist-get r :counts) 0 nil #'equal) 2)))
+      (let ((u (denote-workflow-plan-update
+                file :transitions '(("dw-silo-module" . "DONE")))))
+        (should (= (plist-get u :applied) 1))
+        (should (= (plist-get u :total) 3))
+        (should (= (plist-get u :open) 2))
+        (should-not (plist-get u :all-done)))
+      (let ((r (denote-workflow-plan-next-tasks file)))
+        (should (equal (mapcar (lambda (x) (plist-get x :id))
+                               (plist-get r :ready))
+                       '("dw-router")))
+        (should (= (alist-get "DONE" (plist-get r :counts) 0 nil #'equal) 1))
+        (should (= (alist-get "TODO" (plist-get r :counts) 0 nil #'equal) 2)))
+      (let ((u (denote-workflow-plan-update
+                file :transitions '(("dw-router" . "DONE")
+                                    ("dw-smoke" . "DONE")))))
+        (should (= (plist-get u :applied) 2))
+        (should (= (plist-get u :total) 3))
+        (should (= (plist-get u :open) 0))
+        (should (plist-get u :all-done))))))
+
+(ert-deftest test-denote-workflow-plan/custom-id-without-depends-or-table ()
+  "Tasks with :CUSTOM_ID: but neither :DEPENDS: nor a table are all ready."
+  (let ((content (concat "#+title: Flat Plan\n"
+                         "#+filetags: :agent:plan:\n"
+                         "#+TODO: TODO INPROGRESS BLOCKED | DONE CANCELED\n"
+                         "#+execution_status: proposed\n\n"
+                         "* Tasks\n"
+                         "** TODO Alpha\n"
+                         ":PROPERTIES:\n"
+                         ":CUSTOM_ID: alpha\n"
+                         ":END:\n"
+                         "** TODO Beta\n"
+                         ":PROPERTIES:\n"
+                         ":CUSTOM_ID: beta\n"
+                         ":END:\n")))
+    (test-denote-plan--with-note content
+      (let ((r (denote-workflow-plan-next-tasks file)))
+        (should (equal (mapcar (lambda (x) (plist-get x :id))
+                               (plist-get r :ready))
+                       '("alpha" "beta")))
+        (should (equal (plist-get r :rounds)
+                       '((:round 1 :ids ("alpha" "beta")))))
+        (should (= (alist-get "TODO" (plist-get r :counts) 0 nil #'equal) 2)))
+      (let ((u (denote-workflow-plan-update
+                file :transitions '(("alpha" . "INPROGRESS")))))
+        (should (= (plist-get u :applied) 1))
+        (should (= (plist-get u :total) 2))
+        (should (= (plist-get u :open) 2))))))
+
+(ert-deftest test-denote-workflow-plan/update-handles-narrowed-buffer ()
+  "Transitioning and counting operate on the full buffer even when narrowed."
+  (let ((content (concat "#+title: Narrowed\n"
+                         "#+filetags: :agent:plan:\n"
+                         "#+TODO: TODO INPROGRESS BLOCKED | DONE CANCELED\n"
+                         "#+execution_status: proposed\n\n"
+                         "* Tasks\n"
+                         "** TODO First\n"
+                         ":PROPERTIES:\n"
+                         ":CUSTOM_ID: dw-silo-module\n"
+                         ":END:\n"
+                         "** TODO Second\n"
+                         ":PROPERTIES:\n"
+                         ":CUSTOM_ID: dw-next\n"
+                         ":DEPENDS: dw-silo-module\n"
+                         ":END:\n")))
+    (test-denote-plan--with-note content
+      (with-current-buffer (find-file-noselect file)
+        (goto-char (point-min))
+        (search-forward "Second")
+        (org-narrow-to-subtree)
+        (let ((u (denote-workflow-plan-update
+                  file :transitions '(("dw-silo-module" . "INPROGRESS")))))
+          (should (= (plist-get u :applied) 1))
+          (should (= (plist-get u :total) 2))
+          (should (= (plist-get u :open) 2)))
+        (should (buffer-narrowed-p))
+        (widen)
+        (let ((text (buffer-string)))
+          (should (string-match-p "^\\*\\* INPROGRESS .*First" text))
+          (should (string-match-p "^\\*\\* TODO .*Second" text)))))))
+
+(ert-deftest test-denote-workflow-plan/empty-custom-id-falls-back-to-id ()
+  "An empty :CUSTOM_ID: does not shadow a non-empty :ID:."
+  (let ((content (concat "#+title: Fallback ID\n"
+                         "#+filetags: :agent:plan:\n"
+                         "#+TODO: TODO INPROGRESS | DONE\n"
+                         "#+execution_status: proposed\n\n"
+                         "* Tasks\n"
+                         "** TODO Task\n"
+                         ":PROPERTIES:\n"
+                         ":CUSTOM_ID: \n"
+                         ":ID: fallback-id\n"
+                         ":END:\n")))
+    (test-denote-plan--with-note content
+      (let ((r (denote-workflow-plan-next-tasks file)))
+        (should (equal (mapcar (lambda (x) (plist-get x :id))
+                               (plist-get r :ready))
+                       '("fallback-id"))))
+      (let ((u (denote-workflow-plan-update
+                file :transitions '(("fallback-id" . "INPROGRESS")))))
+        (should (= (plist-get u :applied) 1))
+        (should (= (plist-get u :total) 1))
+        (should (= (plist-get u :open) 1))))))
+
 (provide 'test-denote-workflow-plan)
 ;;; test-denote-workflow-plan.el ends here

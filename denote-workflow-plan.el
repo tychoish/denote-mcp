@@ -176,17 +176,24 @@ Returns the absolute file path."
     (when found
       (denote-workflow-common--normalize-property-drawers))))
 
+(defun denote-workflow-plan--heading-id ()
+  "Return non-empty trimmed `:CUSTOM_ID:' or `:ID:' for heading at point."
+  (let ((cid (org-entry-get (point) "CUSTOM_ID"))
+        (id (org-entry-get (point) "ID")))
+    (cond
+     ((and cid (not (string-empty-p (setq cid (string-trim cid))))) cid)
+     ((and id (not (string-empty-p (setq id (string-trim id))))) id))))
+
 (defun denote-workflow-plan--id-table ()
   "Return a hash of :CUSTOM_ID:/:ID: value -> marker at its heading.
 One scan of the buffer, so any number of lookups costs a single parse."
   (let ((tbl (make-hash-table :test #'equal)))
-    (denote-workflow-common-map-entries
-     (lambda ()
-       (when-let* ((id (or (org-entry-get (point) "CUSTOM_ID")
-                           (org-entry-get (point) "ID"))))
-         (unless (map-elt tbl id)
-           (setf (map-elt tbl id) (point-marker)))))
-     nil 'file)
+    (org-with-wide-buffer
+     (denote-workflow-common-map-entries
+      (lambda ()
+        (when-let* ((id (denote-workflow-plan--heading-id)))
+          (unless (map-elt tbl id)
+            (setf (map-elt tbl id) (point-marker)))))))
     tbl))
 
 (declare-function org-add-log-note "org" (&optional purpose))
@@ -206,48 +213,50 @@ in the buffer after it was saved."
 Every id is resolved before any heading changes, so a typo cannot leave
 the note half updated.  Re-derive the Execution Plan table's Status
 cells from the headings afterwards.  Return the number applied."
-  (let ((tbl (denote-workflow-plan--id-table)))
-    (dolist (tr transitions)
-      (unless (map-elt tbl (car tr))
-        (error "ID %S not found" (car tr))))
-    (let ((mark-active nil))
-      (dolist (tr transitions)
-        (goto-char (map-elt tbl (car tr)))
-        (org-todo (cdr tr))
-        (denote-workflow-plan--flush-log)))
-    (ignore-errors (org-update-statistics-cookies t))
-    (denote-workflow-plan--sync-table transitions)
-    (length transitions)))
+  (org-with-wide-buffer
+   (let ((tbl (denote-workflow-plan--id-table)))
+     (dolist (tr transitions)
+       (unless (map-elt tbl (car tr))
+         (error "ID %S not found" (car tr))))
+     (let ((mark-active nil))
+       (dolist (tr transitions)
+         (goto-char (map-elt tbl (car tr)))
+         (org-todo (cdr tr))
+         (denote-workflow-plan--flush-log)))
+     (ignore-errors (org-update-statistics-cookies t))
+     (denote-workflow-plan--sync-table transitions)
+     (length transitions))))
 
 (defun denote-workflow-plan--sync-table (transitions)
   "Write each (ID . STATUS) of TRANSITIONS into the Execution Plan table.
 Rows are matched by the Task column's link target only, so a Dependencies
 link back to a changed task never overwrites that row.  Uses native
 `org-table' primitives and aligns once; skips when no table exists."
-  (when-let* ((bounds (ignore-errors (denote-workflow-plan--table-bounds)))
-              (col (denote-workflow-plan--status-column (car bounds))))
-    (let ((want (make-hash-table :test #'equal))
-          (changed nil))
-      (dolist (tr transitions)
-        (setf (map-elt want (car tr)) (cdr tr)))
-      (save-excursion
-        (goto-char (car bounds))
-        (let ((data-rows (seq-remove (lambda (row) (eq row 'hline))
-                                     (org-table-to-lisp)))
-              (dline 1))
-          ;; Skip the header row (dline 1); task rows start at dline 2.
-          (dolist (row (cdr data-rows))
-            (setq dline (1+ dline))
-            (let ((task (nth 0 row)))
-              (when (and task (string-match "#\\([^]]+\\)\\]" task))
-                (when-let* ((st (map-elt want (match-string 1 task))))
-                  (org-table-put dline col st)
-                  (setq changed t)))))
-          (when changed
-            (goto-char (car bounds))
-            (let ((buffer-invisibility-spec nil)
-                  (org-link-descriptive nil))
-              (org-table-align))))))))
+  (org-with-wide-buffer
+   (when-let* ((bounds (ignore-errors (denote-workflow-plan--table-bounds)))
+               (col (denote-workflow-plan--status-column (car bounds))))
+     (let ((want (make-hash-table :test #'equal))
+           (changed nil))
+       (dolist (tr transitions)
+         (setf (map-elt want (car tr)) (cdr tr)))
+       (save-excursion
+         (goto-char (car bounds))
+         (let ((data-rows (seq-remove (lambda (row) (eq row 'hline))
+                                      (org-table-to-lisp)))
+               (dline 1))
+           ;; Skip the header row (dline 1); task rows start at dline 2.
+           (dolist (row (cdr data-rows))
+             (setq dline (1+ dline))
+             (let ((task (nth 0 row)))
+               (when (and task (string-match "#\\([^]]+\\)\\]" task))
+                 (when-let* ((st (map-elt want (match-string 1 task))))
+                   (org-table-put dline col st)
+                   (setq changed t)))))
+           (when changed
+             (goto-char (car bounds))
+             (let ((buffer-invisibility-spec nil)
+                   (org-link-descriptive nil))
+               (org-table-align)))))))))
 
 (defun denote-workflow-plan--find-top-heading (title)
   "Return position of the first level-1 heading matching TITLE, or nil."
@@ -304,14 +313,15 @@ Works on plans and trackers alike.  Returns the absolute file path."
 Question headings (QUESTION, ANSWERED, IGNORED or tagged :question:) are
 not tasks."
   (let ((total 0) (open 0))
-    (denote-workflow-common-map-entries
-     (lambda ()
-       (when-let* ((kw (org-get-todo-state)))
-         (unless (or (member kw '("QUESTION" "ANSWERED" "IGNORED"))
-                     (member "question" (org-get-tags nil t)))
-           (cl-incf total)
-           (unless (member kw org-done-keywords)
-             (cl-incf open))))))
+    (org-with-wide-buffer
+     (denote-workflow-common-map-entries
+      (lambda ()
+        (when-let* ((kw (org-get-todo-state)))
+          (unless (or (member kw '("QUESTION" "ANSWERED" "IGNORED"))
+                      (member "question" (org-get-tags nil t)))
+            (cl-incf total)
+            (unless (member kw org-done-keywords)
+              (cl-incf open)))))))
     (cons total open)))
 
 (defun denote-workflow-plan--plan-p (file)
@@ -341,23 +351,24 @@ done.
 Return a plist (:file :applied :total :open :all-done :marked)."
   (let (applied counts marked path)
     (with-current-buffer (find-file-noselect file)
-      (atomic-change-group
-        (cl-letf (((symbol-function 'save-buffer) #'ignore))
-          (when before (funcall before))
-          (denote-workflow-plan--fix-drawers-maybe)
-          (when transitions
-            (setq applied (denote-workflow-plan--apply-transitions transitions)))
-          (dolist (n notes)
-            (denote-workflow-plan--append-note-here (car n) (cdr n)))
-          (dolist (d decisions)
-            (apply #'denote-workflow-plan--add-decision-here d))
-          (dolist (a answers)
-            (apply #'denote-workflow-common--answer-here a))
-          (when execution-status
-            (denote-workflow-plan--set-execution-status-here execution-status))
-          (when (and buffer-file-name (denote-workflow-plan--plan-p buffer-file-name))
-            (denote-workflow-plan--sync-priorities))
-          (setq counts (denote-workflow-plan--count-tasks))))
+      (org-with-wide-buffer
+       (atomic-change-group
+         (cl-letf (((symbol-function 'save-buffer) #'ignore))
+           (when before (funcall before))
+           (denote-workflow-plan--fix-drawers-maybe)
+           (when transitions
+             (setq applied (denote-workflow-plan--apply-transitions transitions)))
+           (dolist (n notes)
+             (denote-workflow-plan--append-note-here (car n) (cdr n)))
+           (dolist (d decisions)
+             (apply #'denote-workflow-plan--add-decision-here d))
+           (dolist (a answers)
+             (apply #'denote-workflow-common--answer-here a))
+           (when execution-status
+             (denote-workflow-plan--set-execution-status-here execution-status))
+           (when (and buffer-file-name (denote-workflow-plan--plan-p buffer-file-name))
+             (denote-workflow-plan--sync-priorities))
+           (setq counts (denote-workflow-plan--count-tasks)))))
       (when (buffer-modified-p)
         (let ((save-silently t)) (save-buffer)))
       (setq path (buffer-file-name)))
@@ -412,8 +423,7 @@ table supplies order and dependencies.  Keys: :source (`properties' or
     (org-with-wide-buffer
      (denote-workflow-common-map-entries
       (lambda ()
-        (when-let* ((id (or (org-entry-get (point) "CUSTOM_ID")
-                            (org-entry-get (point) "ID"))))
+        (when-let* ((id (denote-workflow-plan--heading-id)))
           (setf (map-elt status id) (or (org-get-todo-state) ""))
           (setf (map-elt title id) (org-get-heading t t t t))
           (when (and (org-get-todo-state)
@@ -422,8 +432,7 @@ table supplies order and dependencies.  Keys: :source (`properties' or
                      (not (member "EPIC" (org-get-tags nil t))))
             (let ((ds (org-entry-get (point) "DEPENDS")))
               (when ds (setq declared t))
-              (push (cons id (denote-workflow-plan--parse-depends ds)) tasks)))))
-      nil 'file))
+              (push (cons id (denote-workflow-plan--parse-depends ds)) tasks)))))))
     (let* ((table (and (not declared)
                        (org-with-wide-buffer (denote-workflow-plan--table-deps))))
            (rows (or table (nreverse tasks))))
